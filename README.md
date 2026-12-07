@@ -1,26 +1,118 @@
-# LongRua-Mech (`longmech`)
+# LongRua-Mech
 
-**LongRua-Mech** is an independent, **Contract-Governed Robot-Use Agent (RUA 2.0)** runtime for general-purpose robotic manipulation.
+**LongRua-Mech** is a **Contract-Governed Robot-Use Agent (RUA 2.0)** runtime for general-purpose robotic manipulation, developed by **[LongShine AI Research](https://github.com/LongShine-AI-Research)** for the **RoboDojo Agent Track** (dual-arm `arx_x5`, joint-space control, RGB-only perception).
 
-## Core Idea
+Existing Code-as-Policy / RUA 1.0 agents delegate both high-level program orchestration and physical verification to free-form LLM scripts. **LongRua-Mech** cleanly separates **Policy Agency** from **Physical Accountability** across a 5-layer task-agnostic runtime and a ledger-verified evaluation control plane, with zero task-specific prompts, zero evaluator leakage, and zero external simulator hard dependencies in the core package.
 
-Existing Code-as-Policy / RUA 1.0 agents delegate both high-level orchestration and physical verification to an LLM's free-form code and context. LongRua-Mech separates **Policy Agency** from **Physical Accountability** through a 5-layer task-agnostic runtime + verifiable evaluation control plane:
+---
 
-- **L0–L1 `longmech.protocol`**: Whitelisted observation envelope and typed device backend (calibrated multi-view measurement, kinematics, sight).
-- **L2 `longmech.evidence`**: First-class typed judge algebra (`Calibration`, `Sighting`, `Gate`, `Verdict`, `Outcome`, `EpisodeMemory`) and calibration verification.
-- **L3 `longmech.mechanisms`**: Built-in task-agnostic manipulation spine (`pick_and_place` / `acquire` / `transfer`), benchmark-agnostic contact contract (`contact`), and contact-gated servo primitives (`serve`). Zero task constants.
-- **L4 `longmech.runtime`**: Contract-governed execution engine, AST sandbox, non-overridable host guards, budgeted recovery, and static compliance gate.
-- **L5 `longmech.agent`**: Unified single-source-of-truth configuration, zero-leak prompt assembly (official Detail Description only), and model wire adapters.
-- **`longmech.ctl` (`mechctl`)**: Ledger-verified distributed evaluation control plane enforcing invariants `I1–I8`.
+## Architecture (5-Layer Runtime & Control Plane)
 
-## Quick Verification (Zero-GPU)
+| Layer | Package | Responsibility |
+| --- | --- | --- |
+| **L0–L1 Protocol** | `src/longmech/protocol/` | Recursive `ObservationEnvelope` allowlist (`cam_head`, `cam_left_wrist`, `cam_right_wrist` RGB + intrinsics/extrinsics, proprioception, official `Detail Description`, action receipts), ARX-X5 kinematics, calibrated multi-view wrist local feature refiner (`refine.py`), and `RoboDojoContactBackend` (`servo.py`). |
+| **L2 Evidence** | `src/longmech/evidence/` | First-class typed judge algebra over strong Kleene truth values (`false ≺ provisional ≺ true`): `Calibration`, `Sighting`, `Gate`, `Verdict`, `Outcome`, and `EpisodeMemory`. |
+| **L3 Mechanisms** | `src/longmech/mechanisms/` | Task-agnostic `preconditioned` manipulation spine (`pick_and_place`, `acquire`, `transfer`) and native-action-rate (`25 Hz`) contact-admittance `ContactServo` (`insert`, `press`, `pull`, `slide`, `turn`) with zero task constants. |
+| **L4 Runtime** | `src/longmech/runtime/` | Capability-sealed AST Python cell sandbox, non-overridable host-enforced `HostCustodyLedger` and geometry-typed `PlacementGuard` (`planar`, `container`, `hanging`, `seated_insertion`), freeze verifier (`longmech.runtime.freeze`), and static compliance gate (`compliance_gate.py`). |
+| **L5 Agent** | `src/longmech/agent/` | Unified single-source-of-truth `AgentConfig`, byte-identical static prompt assembly forwarding only the official `Detail Description`, and stateless per-episode provider adapters (`codex`, `openai`, `claude`, `dsh`). |
+| **Control Plane** | `src/longmech/ctl/` | Ledger-verified distributed evaluation control plane (`mechctl`) enforcing campaign invariants `I1–I4`, `I9`, and `V5–V7`. |
 
-```bash
-ruff check src tests
-python tools/check_boundary.py
-pytest -q
+---
+
+## RoboDojo Agent Track Compliance (§1–§7)
+
+- **Symmetrical Dual-Ingress Allowlist (§2, §6)**: Both evaluator egress (`integrations/xpolicylab/LongMech/deploy.py` via `policy_observation`) and policy ingress (`ComplianceGate`) enforce the recursive `ObservationEnvelope` allowlist. Depth images, ground-truth poses, privileged simulator states, `task_name`, `eval_seed`, and `layout` metadata are stripped before entering the policy server.
+- **Prompt & Termination Noninterference (§1, §6)**: The static prompt prefix before `## Detail Description` is byte-identical across all tasks. The evaluator exclusively drives `TASK_ENV.is_episode_end()` and `TASK_ENV.take_action(...)`, and `close_episode` carries no payload.
+- **Episode Isolation & Zero Rollout Feedback (§3, §4)**: Zero RL, zero rollout-feedback tuning, and zero task/seed/layout branching. Every episode cold-starts from the same frozen state, reconstructing runtime objects and running Codex in an isolated temporary `CODEX_HOME` with memory, shell, web, and user configs disabled.
+- **Benchmark Scope & Frozen Artifact (§7)**: Scoped to the **46 scored RoboDojo Agent Track ledgers / 1,700 episodes** across Generalization, Precision, Long-Horizon, and Memory (Open excluded). Uses the single frozen profile (`deploy.yml`: `gpt-6.2-sol`, `reasoning_effort: xhigh`, frozen open-weights `facebook/sam3:sam3.pt` SHA-256 pinned).
+
+---
+
+## Repository Structure
+
+```text
+LongRua-Mech/
+├── src/longmech/                # Core 5-layer runtime (zero simulator/GPU hard deps)
+├── integrations/xpolicylab/LongMech/  # Strict Agent Track XPolicyLab adapter & profiles
+├── docs/                        # Submission dossier, parameter provenance & mechctl docs
+├── launch/cluster/              # Campaign staging & attested SAM 3 bridge utilities
+├── tools/check_boundary.py      # Static Agent Track §1–§7 boundary & leakage gate
+├── tests/                       # Core, compliance, freeze, evidence & synthetic suites
+├── PROVENANCE.md                # Module-level attribution & independence inventory
+├── LICENSE                      # Apache License 2.0
+└── NOTICE                       # Upstream notices & attributions
 ```
 
-## License & Provenance
+---
 
-Licensed under Apache License 2.0. See [LICENSE](LICENSE), [NOTICE](NOTICE), and [PROVENANCE.md](PROVENANCE.md).
+## Installation & Zero-GPU Verification
+
+Requires Python `>=3.10`. Install the package with development dependencies:
+
+```bash
+pip install -e ".[dev]"
+```
+
+Run all static, boundary, and unit verification gates locally without a GPU or simulator:
+
+```bash
+ruff check .
+PYTHONPATH=src python tools/check_boundary.py
+PYTHONPATH=src python -m pytest -q
+```
+
+---
+
+## RoboDojo / XPolicyLab Deployment & Freeze Verification
+
+> **Naming Note**: The official RoboDojo Agent Track leaderboard entry is **`LongRua-Mech`**. The Python package is named `longmech` and the XPolicyLab adapter directory is `integrations/xpolicylab/LongMech/` (using valid Python identifiers for XPolicyLab imports).
+
+1. **Install the XPolicyLab adapter** (with your RoboDojo/policy environment active):
+
+   ```bash
+   export XPOLICYLAB_ROOT=/path/to/XPolicyLab
+   bash integrations/xpolicylab/LongMech/install.sh "$XPOLICYLAB_ROOT"
+   ```
+
+2. **Download SAM 3 weights and verify the freeze lock**:
+
+   ```bash
+   cd integrations/xpolicylab/LongMech
+   bash download_assets.sh
+   python -m longmech.runtime.freeze \
+     --deploy deploy.yml \
+     --require-locked \
+     --verify-checkpoint
+   ```
+
+3. **Run the encoded CPU debug smoke check**:
+
+   ```bash
+   EVAL_ENV_TYPE=debug DEBUG_OBS_ENCODED=1 \
+     bash eval.sh RoboDojo debug no-checkpoint arx_x5 joint 0 0 0 current current
+   ```
+
+   For official simulation evaluation, launch with `EVAL_ENV_TYPE=sim` and the evaluator's target task, seed, device, and environment arguments (see [`integrations/xpolicylab/LongMech/README.md`](integrations/xpolicylab/LongMech/README.md)).
+
+### Deployment Profiles
+
+| Profile | Role | Spine Policy | Host Guards | Contact Servo | Refinement | Reasoning Effort |
+| --- | --- | --- | --- | --- | --- | --- |
+| `deploy.yml` | **Official Frozen Submission** | `preconditioned` | `true` | `true` | `true` | `xhigh` |
+| `deploy.none.yml` | No-Spine Ablation | `none` (`builtin_spine: false`) | `true` | `true` | `true` | `xhigh` |
+| `deploy.strict.yml` | Mandatory-Spine Ablation | `strict` | `true` | `true` | `true` | `xhigh` |
+| `deploy.advisory.yml` | Advisory-Guard Ablation | `preconditioned` | `false` (`LONGMECH_ADVISORY_GUARDS=1`) | `true` | `false` | `xhigh` |
+| `deploy.high.yml` | Effort Ablation | `preconditioned` | `true` | `true` | `true` | `high` |
+
+---
+
+## Documentation & Provenance
+
+- **Compliance Audit Dossier**: [`docs/SUBMISSION-DOSSIER.md`](docs/SUBMISSION-DOSSIER.md)
+- **First-Principles Parameter Provenance**: [`docs/PARAMETER-PROVENANCE.md`](docs/PARAMETER-PROVENANCE.md)
+- **Control Plane (`mechctl`) Specification**: [`docs/MECHCTL.md`](docs/MECHCTL.md)
+- **XPolicyLab Adapter Guide**: [`integrations/xpolicylab/LongMech/README.md`](integrations/xpolicylab/LongMech/README.md)
+- **Module Provenance & Attribution**: [`PROVENANCE.md`](PROVENANCE.md)
+- **License & Notices**: [`LICENSE`](LICENSE) · [`NOTICE`](NOTICE)
+
+Developed and maintained by **[LongShine AI Research](https://github.com/LongShine-AI-Research)** under the Apache License 2.0. Low-level ARX-X5 kinematics, projection, and SAM 3 wrapper utilities adapted from Apache-2.0 open-source robotics utilities carry explicit module-level attribution in [`PROVENANCE.md`](PROVENANCE.md).

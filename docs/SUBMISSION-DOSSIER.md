@@ -6,7 +6,7 @@
 
 ## 1. Submission Identity & Evaluation Scope
 
-- **System**: `LongRua-Mech` (`longmech` `0.1.0`), XPolicyLab policy directory `LongMech` (`policy_name: LongMech`).
+- **System & Official Leaderboard Entry**: `LongRua-Mech` (Python package `longmech` `0.1.0`; XPolicyLab adapter path `integrations/xpolicylab/LongMech/` with `policy_name: LongMech`).
 - **Embodiment & Protocol**: Dual-arm `arx_x5`, joint-space control (`action_type: joint`), single-environment websocket server (`protocol: ws`, `num_envs: 1`, `eval_batch: false`).
 - **Official Benchmark Scope**:
   - **Scored Agent Track dimensions (4 dimensions)**: Generalization (`Standard` + `Random`, 24 ledgers / 600 episodes), Precision (8 ledgers / 400 episodes), Long-Horizon (8 ledgers / 400 episodes), and Memory (6 ledgers / 300 episodes) — **34 official tasks / 46 scored ledgers / 1,700 episodes**.
