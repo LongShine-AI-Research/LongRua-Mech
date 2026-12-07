@@ -1,0 +1,59 @@
+# ===========================================================================
+# LongMech evaluation profile for containerized cluster evaluation.
+# Use MECH_PROFILE to select a copy with site-specific settings.
+#
+# Layouts are per task, because "how many" is what actually decides the run:
+# RoboDojo's SeedManager walks layout files from the first one and stops when
+# eval_num episodes are recorded, so an arbitrary subset of layout ids is not
+# expressible.  A task runs `min(layouts, files on disk, _task.yml eval_nums)`.
+# `launch/cluster/plan_jobs.py --strict` fails when that trim happens, so the
+# numbers here are what will really run.
+# ===========================================================================
+schema: mech-eval-profile/v2
+
+# ---- what to run ---------------------------------------------------------
+benchmark: RoboDojo
+env_cfg: arx_x5
+seed: 0
+policy: LongMech
+
+# `only: []` means "every task that has layout files under the seed directory".
+# To run a subset, list names in a site-local copy selected via MECH_PROFILE.
+only: []
+
+tasks:
+  # Default for every task not named in `per_task_layouts`.
+  layouts: 50
+
+  # Optional per-task layout count overrides (empty by default; official counts come from _task.yml).
+  per_task_layouts: {}
+
+# ---- where to run --------------------------------------------------------
+gpus: [0, 1, 2, 3, 4, 5, 6, 7]   # all 8 GPUs
+slots_per_gpu: 3
+min_free_gb: 55
+
+# ---- Host paths (override via MECH_* env vars or site profile) ---------
+# Placeholders below; every field has a MECH_* environment override.
+bench: /path/to/robodojo/bench
+conda: /path/to/conda
+curobo: /path/to/curobo
+x11: /path/to/x11
+# The real assets.  They ship no curobo.yml (RoboDojo generates it from
+# curobo_tmp.yml), so the runner builds a symlinked view and mounts it here, at the
+# path the rest of the tree refers to.  See launch/cluster/build_assets_view.py.
+assets_official: /path/to/Assets
+# Canonical symlink view shared with the active RoboDojo scheduler.
+assets_view: /path/to/Assets-view
+# Where the official tree is additionally mounted in the container, so the view's
+# symlinks resolve.  Must differ from assets_official, where the view is mounted.
+assets_alias: /run/mech-assets/Assets
+ov_seed: /path/to/ov-seed
+codex_bin: /path/to/codex/bin
+mechruns: /tmp/longmech/runs
+image: robodojo-runtime:latest
+key_file: /tmp/.k
+sam3_url: http://127.0.0.1:18304
+# Set model here or via LONGMECH_MODEL to override the adapter's AgentConfig.
+base_url: http://127.0.0.1:8080/v1
+kit_ndc: "--/rtx/dataWindowNDC/0=0.0 --/rtx/dataWindowNDC/1=0.0 --/rtx/dataWindowNDC/2=1.0 --/rtx/dataWindowNDC/3=1.0"

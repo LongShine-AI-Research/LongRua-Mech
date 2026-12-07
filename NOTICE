@@ -1,0 +1,40 @@
+LongRua-Mech (package: longmech)
+Copyright 2026 LongRua-Mech Contributors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+------------------------------------------------------------------------
+Third-Party & Upstream Provenance
+------------------------------------------------------------------------
+
+LongRua-Mech is an independent project developed and maintained by the
+LongRua-Mech team. It introduces a Contract-Governed Robot-Use Agent
+(RUA 2.0) runtime architecture built around first-class evidence
+verification (`longmech.evidence`), task-agnostic host-enforced
+mechanisms and contact contracts (`longmech.mechanisms`), non-overridable
+host guards and strict compliance isolation (`longmech.runtime`), and a
+verifiable ledger-based evaluation control plane (`longmech.ctl`).
+
+Certain low-level simulator bridge concepts, kinematics/projection
+utilities, and initial REPL protocol patterns were informed by or
+adapted from open-source works licensed under Apache License 2.0:
+
+  1. PyRUA-Lean (https://github.com/DAGroup-PKU/PyRUA-Lean),
+     Copyright 2026 PyRUA-Lean Contributors, Apache License 2.0.
+     See PROVENANCE.md for an exact module-by-module boundary inventory.
+  2. XPolicyLab / RoboDojo official evaluation protocol and adapter
+     conventions.
+
+All non-compliant task-specific knowledge, checker tolerances, RPent
+runtime couplings, and unrelated simulator stacks have been removed.
+See PROVENANCE.md for full details.
