@@ -28,7 +28,7 @@ freeze:
   reasoning_effort: high
   sam3_asset_id: "facebook/sam3:sam3.pt"
   sam3_checkpoint_path: checkpoints/sam3.pt
-  sam3_checkpoint_sha256: UNPINNED_RUN_LOCK_BEFORE_FREEZE
+  sam3_checkpoint_sha256: 9999e2341ceef5e136daa386eecb55cb414446a00ac2b55eb2dfd2f7c3cf8c9e
   required_env:
     - OPENAI_API_KEY
     - LONGMECH_MODEL_SNAPSHOT

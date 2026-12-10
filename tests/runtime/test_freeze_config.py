@@ -167,6 +167,11 @@ def test_submission_and_ablation_profile_flags():
 
 def test_require_locked_and_checkpoint_file_verification(tmp_path):
     raw = yaml.safe_load((ADAPTER_DIR / "deploy.yml").read_text(encoding="utf-8"))
+    assert is_valid_sha256_hex(raw["freeze"]["sam3_checkpoint_sha256"])
+    unpinned = {
+        **raw,
+        "freeze": {**raw["freeze"], "sam3_checkpoint_sha256": PENDING_SHA256_SENTINEL},
+    }
 
     # Unpinned sentinel + unset snapshot env must fail require_locked=True.
     with pytest.raises(FreezeVerificationError, match="model snapshot is unpinned"):
@@ -174,7 +179,7 @@ def test_require_locked_and_checkpoint_file_verification(tmp_path):
 
     with pytest.raises(FreezeVerificationError, match="SAM3 checkpoint SHA-256 is not locked"):
         validate_deployment_freeze(
-            raw,
+            unpinned,
             require_locked=True,
             env={
                 "OPENAI_API_KEY": "sk-test",
@@ -197,7 +202,7 @@ def test_require_locked_and_checkpoint_file_verification(tmp_path):
         "SAM3_CHECKPOINT_SHA256": digest,
     }
     manifest = validate_deployment_freeze(
-        raw,
+        unpinned,
         require_locked=True,
         check_checkpoint_file=True,
         base_dir=tmp_path,
@@ -208,11 +213,14 @@ def test_require_locked_and_checkpoint_file_verification(tmp_path):
     assert manifest.sam3_checkpoint_path == str(ckpt)
     assert manifest.sam3_checkpoint_sha256 == digest
 
+    with pytest.raises(FreezeVerificationError, match="conflicts with the manifest"):
+        validate_deployment_freeze(raw, require_locked=True, env=locked_env)
+
     # Tampering the checkpoint must fail check_checkpoint_file=True.
     ckpt.write_bytes(b"corrupted-sam3-checkpoint-bytes")
     with pytest.raises(FreezeVerificationError, match="SHA-256 mismatch"):
         validate_deployment_freeze(
-            raw,
+            unpinned,
             require_locked=True,
             check_checkpoint_file=True,
             base_dir=tmp_path,
@@ -238,7 +246,7 @@ def test_freeze_validates_canonical_or_dated_snapshot_of_declared_model(tmp_path
         "OPENAI_API_KEY": "sk-test",
         "LONGMECH_MODEL_SNAPSHOT": snapshot,
         "LONGMECH_RESULT_DIR": str(tmp_path),
-        "SAM3_CHECKPOINT_SHA256": "a" * 64,
+        "SAM3_CHECKPOINT_SHA256": raw["freeze"]["sam3_checkpoint_sha256"],
     }
     if valid:
         manifest = validate_deployment_freeze(raw, require_locked=True, env=env)
@@ -252,7 +260,7 @@ def test_adapter_uses_resolved_snapshot_and_checks_serving_weights(monkeypatch, 
     module = import_module("integrations.xpolicylab.LongMech.model")
     remote = import_module("longmech.protocol.robodojo.sam3_remote")
     raw = yaml.safe_load((ADAPTER_DIR / "deploy.yml").read_text(encoding="utf-8"))
-    digest = "a" * 64
+    digest = raw["freeze"]["sam3_checkpoint_sha256"]
     snapshot = "gpt-6.2-sol-2026-12-01"
     for key, value in {
         **raw["freeze"]["pinned_env"],
@@ -287,7 +295,7 @@ def test_submission_profile_enforces_freeze_by_default_without_env(monkeypatch, 
     module = import_module("integrations.xpolicylab.LongMech.model")
     remote = import_module("longmech.protocol.robodojo.sam3_remote")
     raw = yaml.safe_load((ADAPTER_DIR / "deploy.yml").read_text(encoding="utf-8"))
-    digest = "b" * 64
+    digest = raw["freeze"]["sam3_checkpoint_sha256"]
     snapshot = "gpt-6.2-sol-2026-12-01"
     monkeypatch.delenv("LONGMECH_REQUIRE_FREEZE", raising=False)
     monkeypatch.delenv("LONGMECH_MODEL_SNAPSHOT", raising=False)

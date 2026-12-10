@@ -2,7 +2,7 @@
 
 **Contributor:** LongShine AI Research (Dongping Liu, [@dpdp5592](https://github.com/dpdp5592)) | **Paper:** LongRua-Mech: Agency Above, Accountability Below for Compositional Robot-Use Agents | **arXiv:** Pending (upon official evaluation release) | **Original code:** https://github.com/LongShine-AI-Research/LongRua-Mech
 
-Evaluation-only, RGB-only Contract-Governed Robot-Use Agent (**LongRua-Mech**) adapter for RoboDojo (`arx_x5`, `action_type: joint`). It separates episode-local Python composition and geometry-preconditioned routing above the policy boundary from non-overridable host custody, geometry-typed release admission, multi-view local wrist refinement, and native-action-rate contact control below.
+Evaluation-only, RGB-only Contract-Governed Robot-Use Agent (**LongRua-Mech**) adapter for RoboDojo (`arx_x5`, `action_type: joint`). It separates episode-local Python composition and geometry-preconditioned routing above the policy boundary from non-overridable host custody, opt-in geometry-typed release admission, shadow-only multi-view wrist refinement telemetry, and native-action-rate contact control below.
 
 Shared conventions — argument meanings, checkpoint naming, split-machine deployment, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
 
@@ -103,7 +103,7 @@ Beyond the shared XPolicyLab fields (`policy_name`, `protocol`, `host`, `port`, 
 | `agent.spine_policy` | `preconditioned` | Prompt routing policy (`preconditioned`, `strict`, or `none`). |
 | `agent.enable_servo_tools` | `true` | Enables unified native-action-rate contact servo (`serve`). |
 | `agent.host_guards` | `false` | Default `host_guards` setting (`false` in `freeze08`); opt in to binding `PlacementGuard` via `host_guards: true` or `LONGMECH_RELEASE_GUARD=1` (and `LONGMECH_ADVISORY_GUARDS=1` for advisory logging). |
-| `agent.enable_refinement` | `true` | Enables read-only multi-view local wrist target refinement. |
+| `agent.enable_refinement` | `true` | Enables read-only multi-view local wrist target refinement (recorded as `shadow-only` telemetry in `freeze08` without mutating control targets). |
 | `freeze.*` | submission lock | Snapshot pinning env (`LONGMECH_MODEL_SNAPSHOT`), SAM 3 asset SHA-256 verification, and deterministic `pinned_env`. |
 
 ### Supported model runtimes

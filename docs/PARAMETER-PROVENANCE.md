@@ -131,16 +131,18 @@ the arm joint Jacobian `e_xyz = J(q_meas)[:3] @ (q_cmd - q_meas)` (`residual_sou
 | `GRASP_RESERVE`, `PLACE_RESERVE`, `INSERT_RESERVE` | `GRASP_RESERVE = 14` (`10` close + `2` lift + `2` margin); `PLACE_RESERVE = 16` (`10` open + `4` withdraw + `2` margin); `INSERT_RESERVE = 6` (`4` pull + `2` margin). Lateral search truncates to points fitting outside the reserve. |
 | `GRASP_LIFT_M`, `PLACE_LIFT_M` and release | `GRASP_LIFT_M = 0.003 m` (`2 × 1.5 mm` verification lift); `PLACE_LIFT_M = 0.01 m` (`4 × 2.5 mm` withdrawal). Mechanical release requires opening `≥ 0.8` (`89.6 mm` nominal gap) and measured withdrawal `≥ 0.8 × 10 mm = 8 mm`, supplemented by host release/landing guards when enabled. |
 | `TURN_STEP_DEG`, `TURN_BACKOFF_DEG`, `TURN_CAP_FACTOR`, `TURN_TOL_DEG` | `TURN_STEP_DEG = 5.0°` (ordinary arrival angle), `TURN_BACKOFF_DEG = 2.0°` on residual `> TURN_CAP_FACTOR × touch` (`3.0 × touch`, max 3 stalls), `TURN_TOL_DEG = 3.0°` angular completion slack. |
+| `tool.py` `EPISODE_HOME_RESERVE` | `25` native actions reserved at the tail of an episode before `serve()` truncates action budgets, preserving sufficient steps (`HOME_TRIES = 3` / nominal 20 mm return path) for safe post-manipulation homing without hitting `step_limit` mid-contract. |
 
 ## Multi-view wrist local feature refiner (`refine_target`)
 
 Active on generic `mode in ("insert", "press")` when `AgentConfig.enable_refinement=True`
 (`src/longmech/protocol/robodojo/refine.py`, wired through `NativeBackend` and
-`RoboDojoContactBackend`). Read-only (`0` native actions); zero task-name or object-name branches.
+`RoboDojoContactBackend`; in `freeze08`, axial probe diagnostics run in `shadow-only` telemetry mode without mutating policy targets). Read-only (`0` native actions); zero task-name or object-name branches.
 
 | Setting | Value and first-principles derivation |
 | --- | --- |
 | `REFINEMENT_CAMERAS` | `("cam_left_wrist", "cam_right_wrist", "cam_head")` — whitelisted RGB cameras only, prioritizing close-up wrist baselines; any non-whitelisted camera is ignored. |
+| `TCP_OCCLUSION_PROXIMITY_M`, `AXIAL_PROBE_OFFSETS_M` | `TCP_OCCLUSION_PROXIMITY_M = 0.045 m` masks unmodeled foreground/held-tool geometry within `45 mm` of the live TCP (`~2.25×` nominal 20 mm grasp standoff) during wrist-view projection; `AXIAL_PROBE_OFFSETS_M = (0.035, 0.065, 0.095, 0.125, 0.155) m` samples uniform `30 mm` increments (`1.5×` nominal line-planner step) along the coarse insertion axis up to `155 mm` for shadow diagnostic profiling. |
 | Local 3D ROI radius (`MIN_ROI_M`, `MAX_ROI_M`) | `MIN_ROI_M = 0.025 m` to `MAX_ROI_M = 0.032 m` (`25–32 mm`, aligned with `ContactServo`'s `25 mm` refinement acceptance envelope) around coarse `target_xyz`, scaled from `tol_m`, projected via camera intrinsics/extrinsics (`sight.head_view` / `sight.wrist_view`) with robot self-occlusion masked (`sight.robot_pixels`). |
 | Multi-view triangulation gates | Requires `≥ 2` unoccluded views with minimum baseline ray intersection angle `≥ 5.0°` (bounding triangulation conditioning `1 / sin(θ)`), ray triangulation RMS `≤ 3.0 mm`, and pixel reprojection error `≤ 2.5 px` on sub-pixel structure-tensor corners / gradient-energy centroids. |
 | Cross-view photometric gate | Tangent-plane-warped local patch zero-mean normalized cross-correlation (ZNCC) `≥ 0.50` to reject false cross-view feature matches under illumination shifts. |
