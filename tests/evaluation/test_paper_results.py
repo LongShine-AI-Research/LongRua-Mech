@@ -289,6 +289,13 @@ def test_summarize_slices_xhigh_from_full_and_supports_hybrid_cost():
     assert sol_exp2["strata"]["single_axis_rigid"]["arms"]["high"]["n"] == 110
     assert sol_exp2["strata"]["multi_axis_contact_nonprehensile"]["arms"]["high"]["n"] == 130
     sol_exp3 = summary["models"]["gpt-6.2-sol"]["exp3"]
+    expected_exp3_pairs = [("advisory", "guards-only"), ("advisory", "high")]
+    assert [
+        (pair["reference"], pair["candidate"]) for pair in sol_exp3["paired"]
+    ] == expected_exp3_pairs
+    assert [
+        (pair["reference"], pair["candidate"]) for pair in sol_exp3["precision_stratum"]["paired"]
+    ] == expected_exp3_pairs
     assert sol_exp3["precision_stratum"]["arms"]["high"]["n"] == 70
     ref = sol_exp3["precision_stratum"]["arms"]["high"]["refinement_telemetry"]
     assert ref["insert_press_calls"] == 10
@@ -296,6 +303,27 @@ def test_summarize_slices_xhigh_from_full_and_supports_hybrid_cost():
     assert ref["accepted_calls"] == 5
     assert ref["acceptance_rate"] == pytest.approx(0.5)
     assert ref["mean_delta_mm"] == pytest.approx(3.5)
+
+    sys.path.insert(0, str(LAUNCH))
+    try:
+        from paper_campaign import deployment_for
+    finally:
+        sys.path.remove(str(LAUNCH))
+
+    assert {
+        arm: (
+            cfg["agent"]["host_guards"],
+            cfg["agent"]["enable_refinement"],
+            cfg["freeze"]["pinned_env"]["LONGMECH_ADVISORY_GUARDS"],
+        )
+        for arm in ("full", "advisory", "guards-only", "high")
+        for cfg in (deployment_for(arm, "gpt-6.2-sol", "gpt-6.2-sol", "3" * 64),)
+    } == {
+        "full": (False, True, "0"),
+        "advisory": (False, False, "1"),
+        "guards-only": (True, False, "0"),
+        "high": (False, True, "0"),
+    }
 
 
 def test_stage_arm_copies_episode_loop_and_passes_verify_deployment(tmp_path):

@@ -92,8 +92,9 @@ def test_one_codex_process_uses_one_mcp_session_and_shared_cells(monkeypatch, tm
         attachments = [Path(argv[i + 1]) for i, arg in enumerate(argv) if arg == "-i"]
         assert len(attachments) == 3
         for shade, path in enumerate(attachments, 1):
+            assert path.suffix == ".jpg"
             with Image.open(path) as image:
-                assert image.format == "PNG" and image.getpixel((0, 0)) == (shade,) * 3
+                assert image.format == "JPEG" and image.getpixel((0, 0)) == (shade,) * 3
         stdout.write(b'{"type":"thread.started"}\n{"type":"turn.started"}\n')
         stderr.write(b"diagnostic line\n")
 
@@ -136,7 +137,7 @@ def test_one_codex_process_uses_one_mcp_session_and_shared_cells(monkeypatch, tm
 
                 result = await call("python", code="counter = 41\nrobo.show('cam_head')")
                 assert result[0]["type"] == "text"
-                assert result[1]["type"] == "image" and result[1]["mimeType"] == "image/png"
+                assert result[1]["type"] == "image" and result[1]["mimeType"] == "image/jpeg"
                 with Image.open(BytesIO(base64.b64decode(result[1]["data"]))) as image:
                     assert image.getpixel((0, 0)) == (1, 1, 1)
                 result = await call("python", code="print(counter + 1)")
@@ -203,3 +204,201 @@ def test_codex_early_exit_or_nonzero_exit_is_infrastructure_error(
     assert record["turns"] == turns and record["calls"] == 0
     assert "No space left on device" in record["error"]
     assert (directory / "codex_stderr.txt").read_text() == "No space left on device\n"
+
+
+def test_mid_episode_codex_transient_block_resumes_preserving_repl_state(monkeypatch, tmp_path):
+    from hashlib import sha256
+
+    from longmech.runtime import engine as engine_mod
+
+    monkeypatch.setattr(engine_mod, "_CODEX_RETRY_BACKOFF_S", (0.0, 0.0, 0.0, 0.0))
+
+    class BridgeStation(Station):
+        def __init__(self) -> None:
+            self.closed = False
+            self.cancel_calls = 0
+
+        def get_obs(self):
+            obs = super().get_obs()
+            obs["additional_info"] = {"longmech": {"step": 0, "step_limit": 200}}
+            return obs
+
+        def episode_over(self) -> bool:
+            return self.closed
+
+        def cancel_wait(self) -> None:
+            self.cancel_calls += 1
+            self.closed = True
+
+    station = BridgeStation()
+    app = None
+    attempt = 0
+
+    async def run_inline(tool, *args):
+        return tool(*args)
+
+    monkeypatch.setattr(to_thread, "run_sync", run_inline)
+
+    @contextmanager
+    def in_process_server(execute_cell, finish_episode):
+        nonlocal app
+        app = make_mcp_server(execute_cell, finish_episode, path=MCP_PATH).streamable_http_app()
+        yield ORIGIN + MCP_PATH
+
+    def _write_rollout(home: Path, name: str, uid: str, in_tok: int, cached: int, out_tok: int):
+        sessions = home / "sessions"
+        sessions.mkdir(parents=True, exist_ok=True)
+        usage = {
+            "input_tokens": in_tok,
+            "cached_input_tokens": cached,
+            "output_tokens": out_tok,
+            "reasoning_output_tokens": 5,
+        }
+        (sessions / name).write_text(
+            json.dumps({
+                "type": "token_usage_record",
+                "payload": {
+                    "response_id": uid,
+                    "usage": usage,
+                    "thread_token_usage": usage,
+                },
+            }) + "\n",
+            encoding="utf-8",
+        )
+
+    def popen(argv, *, cwd, env, stdin, stdout, stderr, start_new_session):
+        nonlocal attempt
+        attempt += 1
+        home = Path(env["CODEX_HOME"])
+        stdin_text = stdin.read().decode("utf-8")
+
+        async def drive():
+            async with (
+                app.router.lifespan_context(app),
+                AsyncClient(transport=ASGITransport(app=app), base_url=ORIGIN) as client,
+            ):
+                rid = 0
+
+                async def rpc(method, params=None):
+                    nonlocal rid
+                    rid += 1
+                    reply = await asyncio.wait_for(client.post(
+                        MCP_PATH,
+                        headers={"Accept": "application/json, text/event-stream"},
+                        json={"jsonrpc": "2.0", "id": rid, "method": method,
+                              "params": params or {}},
+                    ), timeout=2)
+                    assert reply.status_code == 200, reply.text
+                    return reply.json()["result"]
+
+                await rpc("initialize", {
+                    "protocolVersion": "2025-03-26", "capabilities": {},
+                    "clientInfo": {"name": "test-codex", "version": "0"},
+                })
+                if attempt == 1:
+                    res = await rpc("tools/call", {
+                        "name": "python",
+                        "arguments": {"code": "kept_value = 77\nprint('saved', kept_value)"},
+                    })
+                    assert res["content"][0]["text"].startswith("saved 77")
+                else:
+                    res = await rpc("tools/call", {
+                        "name": "python",
+                        "arguments": {"code": "print('resumed', kept_value)"},
+                    })
+                    assert res["content"][0]["text"].startswith("resumed 77")
+                    await rpc("tools/call", {
+                        "name": "finish",
+                        "arguments": {
+                            "status": "success",
+                            "summary": "Completed after seamless resume.",
+                        },
+                    })
+
+        asyncio.run(drive())
+        if attempt == 1:
+            _write_rollout(home, "rollout-1.jsonl", "resp_attempt1", 500, 100, 50)
+            stdout.write(
+                b'{"type":"thread.started"}\n{"type":"turn.started"}\n'
+                b'{"type":"turn.failed","error":"This request was blocked by our safety '
+                b'systems. Reason: Potentially unintended activity."}\n'
+            )
+            stderr.write(b"blocked by our safety systems")
+            return SimpleNamespace(poll=lambda: 1, returncode=1)
+
+        assert station.cancel_calls == 0 and not station.episode_over()
+        assert "kept_value (int)" in stdin_text
+        assert "Remaining cell quota: 4 of 5 cells" in stdin_text
+        assert "upstream safety-filter interruption" in stdin_text
+        _write_rollout(home, "rollout-2.jsonl", "resp_attempt2", 300, 50, 40)
+        stdout.write(
+            b'{"type":"thread.started"}\n{"type":"turn.started"}\n'
+            + json.dumps({
+                "type": "turn.completed",
+                "usage": {
+                    "input_tokens": 300,
+                    "cached_input_tokens": 50,
+                    "output_tokens": 40,
+                    "reasoning_output_tokens": 5,
+                },
+            }).encode("utf-8")
+            + b"\n"
+        )
+        return SimpleNamespace(poll=lambda: 0, returncode=0)
+
+    monkeypatch.setattr(codex_runtime, "serve_mcp", in_process_server)
+    monkeypatch.setattr(codex_runtime, "subprocess", SimpleNamespace(Popen=popen))
+    config = AgentConfig(builtin_spine=False, images="none", host_guards=False, max_turns=5)
+    result = EpisodeEngine(config).run(NativeBackend(station))
+    assert attempt == 2
+    assert result.reason == "finished"
+    assert result.summary == "Completed after seamless resume."
+    record, directory = _record(tmp_path)
+    assert record["status"] == "completed"
+    assert record["turns"] == 2
+    assert record["calls"] == 3
+    assert record["codex_retries"] == [
+        {"attempt": 1, "category": "safety_filter", "calls_before": 1, "turns_before": 1}
+    ]
+    assert (directory / "resume_prompt_attempt_1.txt").is_file()
+    resume_text = (directory / "resume_prompt_attempt_1.txt").read_text(encoding="utf-8")
+    assert "kept_value = 77" in resume_text
+    assert "saved 77" in resume_text
+    prompt_bytes = (directory / "prompt.txt").read_bytes()
+    assert b"## Session continuation" not in prompt_bytes
+    assert record["prompt_sha256"] == sha256(prompt_bytes).hexdigest()
+    usage = json.loads((directory / "codex_usage.json").read_text())
+    assert usage["complete"] is False
+    assert usage["response_ids"] == ["resp_attempt1", "resp_attempt2"]
+    assert usage["totals"] == {
+        "input_tokens": 800,
+        "cached_input_tokens": 150,
+        "output_tokens": 90,
+        "reasoning_output_tokens": 10,
+        "visible_output_tokens": 80,
+    }
+
+
+def test_codex_safety_block_retries_at_most_once(monkeypatch, tmp_path):
+    from longmech.runtime import engine as engine_mod
+
+    monkeypatch.setattr(engine_mod, "_CODEX_RETRY_BACKOFF_S", (0.0, 0.0, 0.0, 0.0))
+    attempts = 0
+
+    @contextmanager
+    def endpoint(*_):
+        yield ORIGIN + MCP_PATH
+
+    def popen(argv, *, stdout, stderr, **_):
+        nonlocal attempts
+        attempts += 1
+        stdout.write(b'{"type":"thread.started"}\n{"type":"turn.started"}\n')
+        stderr.write(b"This request was blocked by our safety systems.\n")
+        return SimpleNamespace(poll=lambda: 1, returncode=1)
+
+    monkeypatch.setattr(codex_runtime, "serve_mcp", endpoint)
+    monkeypatch.setattr(codex_runtime, "subprocess", SimpleNamespace(Popen=popen))
+    config = AgentConfig(builtin_spine=False, images="none", host_guards=False)
+    with pytest.raises(ProviderError, match="blocked by our safety systems"):
+        EpisodeEngine(config).run(NativeBackend(Station()))
+    assert attempts == 2

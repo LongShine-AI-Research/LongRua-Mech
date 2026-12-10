@@ -89,13 +89,15 @@ ARMS = {
         "spine_policy": "none", "builtin_spine": False, "host_guards": False,
         "enable_refinement": False, "enable_servo_tools": False,
     },
-    "no-spine": MATCHED_EFFORT | {"spine_policy": "none", "builtin_spine": False},
-    "mandatory-spine": MATCHED_EFFORT | {"spine_policy": "strict"},
+    "no-spine": MATCHED_EFFORT | {
+        "spine_policy": "none", "builtin_spine": False, "host_guards": False,
+    },
+    "mandatory-spine": MATCHED_EFFORT | {"spine_policy": "strict", "host_guards": False},
     "advisory": MATCHED_EFFORT | {"host_guards": False, "enable_refinement": False},
-    "guards-only": MATCHED_EFFORT | {"enable_refinement": False},
-    "medium": {"reasoning_effort": "medium"},
-    "high": MATCHED_EFFORT,
-    "xhigh": {"reasoning_effort": "xhigh"},
+    "guards-only": MATCHED_EFFORT | {"host_guards": True, "enable_refinement": False},
+    "medium": {"reasoning_effort": "medium", "host_guards": False},
+    "high": MATCHED_EFFORT | {"host_guards": False, "enable_refinement": True},
+    "xhigh": {"reasoning_effort": "xhigh", "host_guards": False},
 }
 # Stage 9 non-redundant arms; Exp-4 xhigh is sliced on the exact 240 matched layouts from full.
 STAGED_ARMS = (

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import math
+import re
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import replace
@@ -353,6 +354,8 @@ class NativeBackend(Backend):
         self._preflight_support: dict[str, tuple[tuple[float, float], dict[str, Any]]] = {}
         self._recent_sightings: list[tuple[tuple[float, float], float, float]] = []
         self._elevated_sightings: list[tuple[tuple[float, float], float]] = []
+        self._support_witnesses: dict[str, dict[str, Any]] = {}
+        self._witness_history: list[dict[str, Any]] = []
         self._last_insert: dict[str, dict[str, Any]] = {}
         self._last_contact: dict[str, dict[str, Any]] = {}
         self._released_evidence: dict[str, dict[str, Any]] = {}
@@ -374,7 +377,7 @@ class NativeBackend(Backend):
             "look_from": self._run_look_from,
             "serve": self._run_serve,
             "locate": self._run_locate,
-            "measure": partial(tools.measure, primitive),
+            "measure": self._run_measure,
             "verify": partial(tools.verify, primitive),
             "prepare_release": self._prepare_release,
             "segment": partial(segment, primitive),
@@ -420,23 +423,229 @@ class NativeBackend(Backend):
             self._last_insert.pop(arm, None)
             self._last_contact.pop(arm, None)
 
+    @staticmethod
+    def _is_tabletop_prompt(cleaned: str) -> bool:
+        table_aliases = frozenset(
+            {"table", "tabletop", "desk", "workspace", "worktable", "surface"},
+        )
+        if cleaned in table_aliases:
+            return True
+        if cleaned.endswith((
+            " table", " tabletop", " desk", " worktable",
+            " work surface", " table surface", " wood surface",
+            " wooden surface", " tabletop surface",
+        )):
+            non_table = {
+                "rack", "stand", "tree", "holder", "pad", "disk", "disc",
+                "coaster", "tray", "box", "basket", "bin", "dustbin",
+                "bowl", "cup", "mug", "block", "tower", "plate", "mat",
+                "peg", "hook", "rod", "bolt", "tube", "slot", "toaster",
+            }
+            return not (set(re.findall(r"[a-z]+", cleaned)) & non_table)
+        return False
+
+    def _cache_support_witness(self, label: str, payload: Mapping[str, Any] | None) -> None:
+        from ...runtime.guards import footprint_of
+
+        if not isinstance(label, str) or not label.strip() or not isinstance(payload, Mapping):
+            return
+        if (
+            not payload.get("found")
+            or payload.get("geometry_error")
+            or payload.get("height_guess")
+            or (payload.get("views") or 0) < 2
+            or (payload.get("robot_px_fraction") or 0.0) >= 0.05
+            or footprint_of(payload) is None
+        ):
+            return
+        entry: dict[str, Any] = {
+            "found": True,
+            "center_xyz": [float(v) for v in payload["center_xyz"][:3]],
+            "length_m": float(payload["length_m"]),
+            "width_m": float(payload["width_m"]),
+            "long_axis_deg": float(payload.get("long_axis_deg", 0.0)),
+            "top_z": float(payload["top_z"]),
+            "views": int(payload.get("views") or 2),
+            "camera": str(payload.get("camera") or "cam_head"),
+        }
+        if payload.get("bottom_z") is not None:
+            entry["bottom_z"] = float(payload["bottom_z"])
+        self._support_witnesses[label.strip().casefold()] = entry
+        self._witness_history.append(entry)
+        if len(self._witness_history) > 32:
+            self._witness_history = self._witness_history[-32:]
+
+    def _measure_flat_tabletop_pad(self, label: str) -> dict[str, Any] | None:
+        from ...runtime.guards import footprint_of
+
+        obs = self._env.get_obs()
+        if bool(obs["additional_info"]["longmech"].get("pictures_behind")):
+            return None
+        vision = obs.get("vision")
+        sam3 = self._primitives.sam3_client
+        if not isinstance(vision, Mapping) or not vision or sam3 is None:
+            return None
+        shown = tools._shown(obs)
+        z_table = float(tools.kin.TABLE_Z)
+        valid_cams = 0
+        best_cand: tuple[float, float, dict[str, Any]] | None = None
+        for cam in ("cam_head", "cam_left_wrist", "cam_right_wrist"):
+            if cam not in vision:
+                continue
+            view = tools._view(cam, shown)
+            img = vision[cam].get("color")
+            if view is None or img is None:
+                continue
+            try:
+                seg = sam3.segment(img, text_prompt=label, min_score=0.2)
+            except _NON_SENSOR_EXCEPTIONS:
+                raise
+            except Exception:
+                continue
+            if (
+                seg is None
+                or not getattr(seg, "found", False)
+                or getattr(seg, "mask", None) is None
+            ):
+                continue
+            raw_mask = np.asarray(seg.mask, dtype=bool)
+            if not raw_mask.any() or float(raw_mask.mean()) >= tools.sight.SECOND_VIEW_MAX_SHARE:
+                continue
+            outline = tools.sight.robot_pixels(view, shown, scale=1.0, between=False)
+            on_robot = float(outline[raw_mask].mean())
+            if on_robot >= tools.sight.SECOND_VIEW_ON_ROBOT:
+                continue
+            valid_cams += 1
+            mask = raw_mask & ~outline
+            rows, cols = np.nonzero(mask)
+            if len(rows) < 12:
+                continue
+            xy, ok = view.on_plane(rows, cols, z_table)
+            if int(ok.sum()) < 12:
+                continue
+            xy_pts = xy[ok]
+            med = np.median(xy_pts, axis=0)
+            dists = np.linalg.norm(xy_pts - med, axis=1)
+            spread = float(np.median(dists))
+            xy_pts = xy_pts[dists <= max(4.0 * spread, 0.03)]
+            if len(xy_pts) < 12:
+                continue
+            heading, length, width, mid = tools._footprint(xy_pts)
+            x, y = float(mid[0]), float(mid[1])
+            if not (
+                tools.kin.TABLE_X[0] - tools.OFF_TABLE_M
+                <= x
+                <= tools.kin.TABLE_X[1] + tools.OFF_TABLE_M
+                and tools.kin.TABLE_Y[0] - tools.OFF_TABLE_M
+                <= y
+                <= tools.kin.TABLE_Y[1] + tools.OFF_TABLE_M
+            ):
+                continue
+            span = max(float(length), float(width))
+            if not (0.02 <= span <= 0.45):
+                continue
+            cand: dict[str, Any] = {
+                "found": True,
+                "center_xyz": [round(x, 4), round(y, 4), round(z_table, 4)],
+                "top_z": round(z_table, 4),
+                "bottom_z": round(z_table, 4),
+                "height_m": 0.0,
+                "length_m": round(float(length), 4),
+                "width_m": round(float(width), 4),
+                "long_axis_deg": round(float(heading), 1),
+                "points": int(len(xy_pts)),
+                "views": 2,
+                "camera": "table_plane",
+            }
+            if footprint_of(cand) is None:
+                continue
+            score = float(getattr(seg, "score", 0.0) or 0.0)
+            if best_cand is None or on_robot < best_cand[0]:
+                best_cand = (on_robot, score, cand)
+        if best_cand is None:
+            return None
+        best_on_robot, best_score, chosen = best_cand
+        if valid_cams >= 2 or (best_on_robot < 0.05 and best_score >= 0.35):
+            return chosen
+        return None
+
+    def _prune_witnesses_near(self, arm: str, radius_m: float = 0.05) -> None:
+        if arm not in tools.ARMS or (not self._support_witnesses and not self._witness_history):
+            return
+        state = self._env.get_obs()["state"]
+        tcp_now = tools._tcp(arm, tools._joints(state, arm))
+        tx, ty = float(tcp_now[0]), float(tcp_now[1])
+
+        def _moved(entry: Mapping[str, Any]) -> bool:
+            if (
+                entry.get("anchor_only")
+                or float(entry.get("top_z", 0.0)) <= float(tools.kin.TABLE_Z) + 0.008
+            ):
+                return False
+            center = entry.get("center_xyz")
+            if not isinstance(center, Sequence) or len(center) < 2:
+                return False
+            span = max(float(entry.get("length_m", 0.0)), float(entry.get("width_m", 0.0)))
+            near = math.hypot(tx - float(center[0]), ty - float(center[1])) <= radius_m
+            return span <= 0.16 and near
+
+        for key in list(self._support_witnesses):
+            if _moved(self._support_witnesses[key]):
+                self._support_witnesses.pop(key, None)
+        self._witness_history = [item for item in self._witness_history if not _moved(item)]
+
     def _run_move_pose(self, **kwargs: Any) -> dict[str, Any]:
+        from ...runtime.guards import HANGING_ENGAGE_TOL_M, INSERTION_RETENTION_TOL_M
+
         arm = kwargs.get("arm", "right")
+        gripper_cmd = float(kwargs.get("gripper", 0))
+        prev_ins = self._last_insert.get(arm)
+        prev_con = self._last_contact.get(arm)
         self._clear_contact_state(arm)
         self._released_evidence.pop(arm, None)
+        if arm in tools.ARMS and gripper_cmd > 0:
+            self._clear_consumed_release_ref(arm)
         before_steps = self._env.count
         result = tools.move_pose(self._primitives, self._start_joints, **kwargs)
         if self._env.count > before_steps or result.get("blocked"):
             self._primitives._measured_heights.clear()
-        if arm in tools.ARMS and result.get("blocked"):
-            self._elevated_sightings.clear()
+        if arm in tools.ARMS:
             state = self._env.get_obs()["state"]
             tcp_now = [float(v) for v in tools._tcp(arm, tools._joints(state, arm))]
-            self._last_contact[arm] = {"tcp": tcp_now, "engaged": True}
+            if result.get("blocked"):
+                self._elevated_sightings.clear()
+                self._support_witnesses.clear()
+                self._witness_history.clear()
+                self._last_contact[arm] = {"tcp": tcp_now, "engaged": True}
+            elif gripper_cmd >= 0:
+                if (
+                    prev_ins is not None
+                    and math.dist(tcp_now, prev_ins["tcp_xyz"]) <= INSERTION_RETENTION_TOL_M
+                ):
+                    self._last_insert[arm] = prev_ins
+                if (
+                    prev_con is not None
+                    and math.dist(tcp_now, prev_con["tcp"]) <= HANGING_ENGAGE_TOL_M
+                ):
+                    self._last_contact[arm] = prev_con
+            if gripper_cmd > 0:
+                self._record_grasp_clearance(arm)
+                self._prune_elevated_sightings_near(arm)
+                self._prune_witnesses_near(arm)
+                self._recent_sightings.clear()
+            elif gripper_cmd < 0:
+                self._released_evidence[arm] = {
+                    "insert": deepcopy(prev_ins),
+                    "contact": deepcopy(prev_con),
+                }
+                self._clear_contact_state(arm)
+                self._recent_sightings.clear()
+                self._release_consumed.add(arm)
         return result
 
     def _run_locate(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
         res = tools.locate(self._primitives, *args, **kwargs)
+        prompt = args[0] if args else kwargs.get("text_prompt")
         if (
             isinstance(res, Mapping)
             and res.get("found")
@@ -458,6 +667,40 @@ class NativeBackend(Backend):
                 self._elevated_sightings.append(((cx, cy), top_z))
                 if len(self._elevated_sightings) > 32:
                     self._elevated_sightings = self._elevated_sightings[-32:]
+        if isinstance(prompt, str) and prompt.strip():
+            self._cache_support_witness(prompt, res)
+            if (
+                isinstance(res, Mapping)
+                and res.get("found")
+                and "too little of it above the table" in str(res.get("geometry_error") or "")
+            ):
+                flat = self._measure_flat_tabletop_pad(prompt)
+                if flat is not None:
+                    self._cache_support_witness(prompt, flat)
+        return res
+
+    def _run_measure(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        res = tools.measure(self._primitives, *args, **kwargs)
+        prompt = args[0] if args else kwargs.get("text_prompt")
+        if (
+            isinstance(prompt, str)
+            and prompt.strip()
+            and isinstance(res, Mapping)
+            and (res.get("confidence") or {}).get("level") in ("S", "M")
+            and not res.get("needs_view")
+        ):
+            center = res.get("fused_center_xyz") or ((res.get("primary") or {}).get("center_xyz"))
+            if isinstance(center, Sequence) and len(center) == 3:
+                self._support_witnesses.setdefault(
+                    prompt.strip().casefold(),
+                    {
+                        "found": True,
+                        "center_xyz": [float(v) for v in center],
+                        "top_z": float(center[2]),
+                        "views": max(2, len(res.get("cameras") or ())),
+                        "anchor_only": True,
+                    },
+                )
         return res
 
     def _prune_elevated_sightings_near(self, arm: str, radius_m: float = 0.05) -> None:
@@ -511,6 +754,7 @@ class NativeBackend(Backend):
             if arm in tools.ARMS:
                 self._record_grasp_clearance(arm)
                 self._prune_elevated_sightings_near(arm)
+                self._prune_witnesses_near(arm)
             self._recent_sightings.clear()
             return result
         # Keep insert/contact evidence alive through pre_release check on OPEN;
@@ -545,7 +789,11 @@ class NativeBackend(Backend):
         return tools.look_from(self._primitives, self._start_joints, **kwargs)
 
     def _run_serve(self, **kwargs: Any) -> dict[str, Any]:
+        from ...runtime.guards import HANGING_ENGAGE_TOL_M, INSERTION_RETENTION_TOL_M
+
         arm = kwargs.get("arm", "right")
+        prev_ins = self._last_insert.get(arm)
+        prev_con = self._last_contact.get(arm)
         self._clear_contact_state(arm)
         self._released_evidence.pop(arm, None)
         if kwargs.get("mode") == "grasp":
@@ -556,6 +804,24 @@ class NativeBackend(Backend):
         self._recent_sightings.clear()
         if kwargs.get("mode") == "grasp" and arm in tools.ARMS:
             self._prune_elevated_sightings_near(arm)
+            self._prune_witnesses_near(arm)
+        elif kwargs.get("mode") == "turn" and arm in tools.ARMS and not result.get("error"):
+            state = self._env.get_obs()["state"]
+            tcp_now = [float(v) for v in tools._tcp(arm, tools._joints(state, arm))]
+            if (
+                prev_ins is not None
+                and math.dist(tcp_now, prev_ins["tcp_xyz"]) <= INSERTION_RETENTION_TOL_M
+            ):
+                restored = dict(prev_ins)
+                if result.get("ok") or result.get("contact"):
+                    restored["contact_engaged"] = True
+                    self._last_contact[arm] = {"tcp": tcp_now, "engaged": True}
+                self._last_insert[arm] = restored
+            elif (
+                prev_con is not None
+                and math.dist(tcp_now, prev_con["tcp"]) <= HANGING_ENGAGE_TOL_M
+            ):
+                self._last_contact[arm] = prev_con
         return result
 
     def _record_serve_evidence(
@@ -599,10 +865,43 @@ class NativeBackend(Backend):
                 "target_depth_m": (
                     None if target_depth_mm is None else float(target_depth_mm) / 1000.0
                 ),
-                "contact_engaged": contact_seen or bool(result.get("seated")),
+                "contact_engaged": True if (contact_seen or bool(result.get("seated"))) else None,
                 "lateral_error_m": None if lateral_mm is None else float(lateral_mm) / 1000.0,
                 "axis_error_deg": result.get("axis_deg"),
             }
+
+    def _ensure_support_witness(self, label: str | None) -> None:
+        if not isinstance(label, str) or not label.strip():
+            return
+        cleaned = label.strip().casefold()
+        if (
+            label == "__auto_planar_support__"
+            or self._is_tabletop_prompt(cleaned)
+            or cleaned in self._support_witnesses
+        ):
+            return
+        obs = self._env.get_obs()
+        if bool(obs["additional_info"]["longmech"].get("pictures_behind")):
+            return
+        vision = obs.get("vision")
+        if not isinstance(vision, Mapping) or "cam_head" not in vision:
+            return
+        try:
+            loc = tools.locate(self._primitives, label, camera="cam_head")
+        except _NON_SENSOR_EXCEPTIONS:
+            raise
+        except Exception:
+            loc = None
+        if isinstance(loc, Mapping):
+            self._cache_support_witness(label, loc)
+            if (
+                cleaned not in self._support_witnesses
+                and loc.get("found")
+                and "too little of it above the table" in str(loc.get("geometry_error") or "")
+            ):
+                flat = self._measure_flat_tabletop_pad(label)
+                if flat is not None:
+                    self._cache_support_witness(label, flat)
 
     def _prepare_release(
         self,
@@ -629,6 +928,9 @@ class NativeBackend(Backend):
         self._release_references[arm] = (names[0], names[1], floor, mode)
         self._release_consumed.discard(arm)
         self._preflight_support.pop(arm, None)
+        self._ensure_support_witness(names[1])
+        if floor is not None:
+            self._ensure_support_witness(floor)
         return {"arm": arm, "registered": True, "mode": mode}
 
     def observe_release(self, stage: str, arm: str, xyz: Any) -> Any:
@@ -668,9 +970,6 @@ class NativeBackend(Backend):
         pictures_behind = bool(obs["additional_info"]["longmech"].get("pictures_behind"))
         vision = obs.get("vision")
         has_vision = isinstance(vision, Mapping) and bool(vision)
-        table_aliases = frozenset(
-            {"table", "tabletop", "desk", "workspace", "worktable", "surface"},
-        )
         auto_planar_token = "__auto_planar_support__"
 
         def _tabletop_payload() -> dict[str, Any]:
@@ -688,7 +987,7 @@ class NativeBackend(Backend):
             }
 
         def locate(label: str, *, camera: str = "cam_head") -> dict[str, Any] | None:
-            if not has_vision or camera not in vision:
+            if pictures_behind or not has_vision or camera not in vision:
                 return None
             try:
                 loc = tools.locate(self._primitives, label, camera=camera)
@@ -701,9 +1000,11 @@ class NativeBackend(Backend):
                 return None
             return loc if footprint_of(loc) is not None else None
 
-        def _resolve_support(label: str, ref_xyz: Any) -> dict[str, Any] | None:
+        def _resolve_support(
+            label: str, ref_xyz: Any, *, is_floor: bool = False,
+        ) -> dict[str, Any] | None:
             cleaned = label.strip().casefold()
-            if cleaned in table_aliases:
+            if self._is_tabletop_prompt(cleaned):
                 return _tabletop_payload()
             if label == auto_planar_token:
                 raw_z = float(ref_xyz[2]) if ref_xyz is not None else float(tools.kin.TABLE_Z)
@@ -864,7 +1165,40 @@ class NativeBackend(Backend):
                 except Exception:
                     return None
                 return None
-            return locate(label)
+            loc = locate(label)
+            if loc is not None and (loc.get("robot_px_fraction") or 0.0) < 0.05:
+                self._cache_support_witness(label, loc)
+                return loc
+            cached = self._support_witnesses.get(cleaned)
+            if footprint_of(cached) is not None:
+                return cached
+            if cached is not None and cached.get("anchor_only"):
+                return None
+            raw_z = float(ref_xyz[2]) if ref_xyz is not None else float(tools.kin.TABLE_Z)
+            clr = self._grasp_clearance.get(arm, 0.015)
+            est_seat = max(float(tools.kin.TABLE_Z), raw_z - clr)
+            if is_floor or est_seat <= float(tools.kin.TABLE_Z) + 0.025:
+                flat = self._measure_flat_tabletop_pad(label)
+                if footprint_of(flat) is not None:
+                    self._cache_support_witness(label, flat)
+                    return flat
+            if footprint_of(loc) is not None:
+                return loc
+            if loc is None and ref_xyz is not None:
+                container_mode = declared_mode == "container" or (
+                    refs is not None and refs[2] is not None
+                )
+                for witness in reversed(self._witness_history):
+                    fp_w = footprint_of(witness)
+                    if fp_w is None or not inside(ref_xyz[:2], fp_w):
+                        continue
+                    top_z_w = float(fp_w["top_z"])
+                    if container_mode and not is_floor:
+                        if top_z_w > float(tools.kin.TABLE_Z) + 0.025:
+                            return witness
+                    elif abs(top_z_w - est_seat) <= 0.03:
+                        return witness
+            return loc
 
         def inside(xy: Any, footprint: dict[str, Any]) -> bool:
             return containment({"center_xyz": xy}, footprint)["inside"]
@@ -917,7 +1251,7 @@ class NativeBackend(Backend):
         )
         if declared_mode == "seated_insertion" or (declared_mode == "auto" and ins_fresh):
             evidence = replace(evidence, support_geometry=SupportGeometry.SEATED_INSERTION)
-            if refs is not None and not pictures_behind:
+            if refs is not None:
                 evidence = replace(evidence, receptacle_prompt=refs[1])
                 evidence = _attach_held(evidence, refs[0])
             if ins_fresh:
@@ -934,7 +1268,7 @@ class NativeBackend(Backend):
 
         if declared_mode == "hanging":
             evidence = replace(evidence, support_geometry=SupportGeometry.HANGING)
-            if refs is None or pictures_behind:
+            if refs is None:
                 return evidence
             object_prompt, support_prompt, _floor_prompt, _mode = refs
             evidence = replace(
@@ -956,6 +1290,20 @@ class NativeBackend(Backend):
             support_fp = footprint_of(support)
             object_fp = footprint_of(evidence.object_payload)
             anchor = support_fp["center_xyz"] if support_fp is not None else None
+            if anchor is None:
+                witness = self._support_witnesses.get(support_prompt.strip().casefold())
+                if (
+                    isinstance(witness, Mapping)
+                    and isinstance(witness.get("center_xyz"), Sequence)
+                ):
+                    anchor = [float(v) for v in witness["center_xyz"][:3]]
+                else:
+                    pose_entry = self._primitives._pose_ledger.get(support_prompt)
+                    if (
+                        isinstance(pose_entry, Mapping)
+                        and isinstance(pose_entry.get("center"), Sequence)
+                    ):
+                        anchor = [float(v) for v in pose_entry["center"][:3]]
             ref_pt = planned_xyz if (stage == "preflight" and planned_xyz is not None) else tcp
             dist: float | None = None
             if anchor is not None:
@@ -972,14 +1320,15 @@ class NativeBackend(Backend):
                             0.5 * max(object_fp["length_m"], object_fp["width_m"]),
                         )
                     )
-                    hook_rad = (
-                        min(
+                    if support_fp is not None:
+                        hook_rad = min(
                             _MAX_BAR_HALF_SPAN_M,
                             0.5 * min(support_fp["length_m"], support_fp["width_m"]),
                         )
-                        if support_fp is not None
-                        else 0.0
-                    )
+                    elif c_fresh:
+                        hook_rad = _MAX_BAR_HALF_SPAN_M
+                    else:
+                        hook_rad = 0.0
                     dist = max(0.0, raw_dist - (obj_rad + hook_rad))
                 else:
                     dist = raw_dist
@@ -993,8 +1342,10 @@ class NativeBackend(Backend):
                 contact_engaged=engaged,
             )
 
-        if refs is None or pictures_behind:
-            return evidence
+        if refs is None:
+            if stage == "post_release":
+                return evidence
+            refs = ("held object", auto_planar_token, None, "auto")
         object_prompt, support_prompt, floor_prompt, _mode = refs
         evidence = _attach_held(evidence, object_prompt)
         if stage == "post_release":
@@ -1021,15 +1372,24 @@ class NativeBackend(Backend):
                 evidence = replace(evidence, release_xyz=rx)
             return evidence
         evidence = replace(evidence, support_geometry=SupportGeometry.CONTAINER)
-        if floor_prompt is None:
-            return evidence
-        floor = footprint_of(_resolve_support(floor_prompt, planned_xyz or tcp))
+        floor = (
+            footprint_of(_resolve_support(floor_prompt, planned_xyz or tcp, is_floor=True))
+            if floor_prompt is not None
+            else None
+        )
         rim = footprint_of(support)
         if floor is not None and rim is not None:
             floor_z, rim_z = floor["top_z"], rim["top_z"]
             if (floor_z is not None and rim_z is not None and floor_z < rim_z
                     and inside(floor["center_xyz"][:2], rim)):
                 evidence = replace(evidence, cavity_rim_z=rim_z, cavity_depth_m=rim_z - floor_z)
+        if rim is not None and evidence.cavity_rim_z is None:
+            rim_z = rim["top_z"]
+            bot_z = float((support or {}).get("bottom_z", tools.kin.TABLE_Z))
+            if rim_z is not None and bot_z < float(rim_z) - 0.015:
+                evidence = replace(
+                    evidence, cavity_rim_z=float(rim_z), cavity_depth_m=float(rim_z) - bot_z,
+                )
         return evidence
 
     def set_refinement_enabled(self, enabled: bool) -> None:

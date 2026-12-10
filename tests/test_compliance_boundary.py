@@ -330,6 +330,8 @@ assert robo.locate("upright part").same_centroid_queries == ("visible part", "up
 
 
 def test_sandbox_supports_evidence_and_recovery_cell_language():
+    from longmech.runtime.sandbox import SandboxError
+
     robot = RoboDojoRobot(NativeBackend(Desk()))
     sandbox = Sandbox({**spine_bindings(), "Gate": Gate, "state": robot.state()}, lambda _: None)
     sandbox.execute(
@@ -353,10 +355,202 @@ a, b = np.array([True, False]), np.array([True, True])
 combine = lambda x, y: (x & y) | (~x ^ y)
 assert (a & b).tolist() == [True, False]
 assert combine(a, b).tolist() == [True, False]
+idx = np.arange(4)
+mat = np.column_stack([idx, np.repeat(2, 4)])
+assert np.round(mat.astype(float).copy().mean(), 2) == 1.75
+assert mat.repeat(2, axis=0).shape == (8, 2)
+coef = np.linalg.lstsq(np.column_stack([idx, np.ones(4)]), idx * 2.0 + 1.0, rcond=None)[0]
+assert round(float(coef[0]), 2) == 2.0 and round(float(coef[1]), 2) == 1.0
 del combine
 ''', deadline=monotonic() + 2,
     )
     assert sandbox.take_output() == "LookupError('try a fresh view')"
+    with pytest.raises(SandboxError, match="array exceeds the cell limit"):
+        sandbox.execute("import numpy as np\nnp.zeros((10000, 10000))", deadline=monotonic() + 2)
+    with pytest.raises(SandboxError, match="array exceeds the cell limit"):
+        sandbox.execute("import numpy as np\nnp.identity(3000)", deadline=monotonic() + 2)
+    with pytest.raises(SandboxError, match="capability 'members' is unavailable"):
+        sandbox.execute("import numpy as np\nnp.members", deadline=monotonic() + 2)
+    sandbox.execute(
+        """import numpy as np
+x, _, y = (1, 2, 3)
+assert x == 1 and y == 3
+assert list(map(lambda v: v + 1, [1, 2])) == [2, 3]
+assert np.rint(2.6) == 3.0 and round(float(np.degrees(np.pi)), 1) == 180.0
+assert np.identity(3).shape == (3, 3)
+""",
+        deadline=monotonic() + 2,
+    )
+    for bad in ("_a = 1", "def _():\n    return 1", "state._hidden"):
+        with pytest.raises(SandboxError, match="unavailable"):
+            sandbox.execute(bad, deadline=monotonic() + 2)
+    sandbox.execute(
+        """import math, numpy as np
+val = 0
+def bump():
+    global val
+    val += 1
+bump()
+assert val == 1 and math.isclose(1.0, 1.0 + 1e-12)
+assert isinstance(np.zeros(2), np.ndarray) and np.isfinite(1.0) and np.isinf(np.inf)
+""",
+        deadline=monotonic() + 2,
+    )
+    with pytest.raises(SandboxError, match="unavailable name 'state'"):
+        sandbox.execute("def bad():\n    global state", deadline=monotonic() + 2)
+
+
+def test_frame_for_wire_compresses_rgb_and_preserves_masks():
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    from longmech.agent.providers.provider_wire import frame_for_wire
+
+    rgb_arr = np.random.default_rng(0).integers(0, 255, (64, 64, 3), dtype=np.uint8)
+    rgb_buf = io.BytesIO()
+    Image.fromarray(rgb_arr, mode="RGB").save(rgb_buf, format="PNG")
+    wire_bytes, fmt = frame_for_wire(rgb_buf.getvalue())
+    assert fmt == "jpeg" and len(wire_bytes) < len(rgb_buf.getvalue())
+
+    mask_buf = io.BytesIO()
+    Image.fromarray(rgb_arr[:, :, 0], mode="L").save(mask_buf, format="PNG")
+    mask_bytes, mask_fmt = frame_for_wire(mask_buf.getvalue())
+    assert mask_fmt == "png" and mask_bytes == mask_buf.getvalue()
+
+
+def test_prepare_release_exposed_when_host_guards_disabled_and_not_stepwise(monkeypatch, tmp_path):
+    monkeypatch.setenv("LONGMECH_RESULT_DIR", str(tmp_path))
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    desk = Desk("Move object.", task_name="t_rel", eval_seed=0, layout="l0")
+    backend = NativeBackend(desk)
+    robot = RoboDojoRobot(backend, enable_servo_tools=True)
+    assert "prepare_release" not in robot.POLICY_MEMBERS
+    config = AgentConfig(
+        runtime="openai", builtin_spine=False, host_guards=False, stepwise=False, images="none",
+    )
+
+    class _FakeProvider:
+        def __init__(self) -> None:
+            self.turn = 0
+
+        def complete(self, messages, **_):
+            self.turn += 1
+            if self.turn == 1:
+                return '```python\nprint(robo.prepare_release("right", "cube", "table"))\n```'
+            return '{"finish": "done"}'
+
+    result = engine.EpisodeEngine(config, provider=_FakeProvider()).run(backend)
+    assert result.reason == "finished"
+    records = list(tmp_path.glob("*/cells.jsonl"))
+    assert len(records) == 1
+    assert "SandboxError" not in records[0].read_text()
+    prompt_text = (records[0].parent / "prompt.txt").read_text()
+    assert "prepare_release" not in prompt_text
+
+    guarded_prompt = build_prompt(
+        backend.observation().spec,
+        robot,
+        (*robot.POLICY_MEMBERS, "prepare_release"),
+        spine=None,
+    )
+    assert "## Host release guard" in guarded_prompt
+    assert "robo.prepare_release" in guarded_prompt
+
+
+def test_sandbox_preloads_np_and_math_and_bounds_index_helpers():
+    from time import monotonic
+
+    from longmech.runtime.sandbox import Sandbox, SandboxError
+
+    sandbox = Sandbox({}, lambda _val: None)
+    sandbox.execute(
+        "assert 'ABC'.isupper()\n"
+        "a = np.array([1.0, 2.0, 3.0])\n"
+        "g = np.r_[0:4]\n"
+        "m = np.mgrid[0:2, 0:2]\n"
+        "c = np.cov(a, a * 2.0)\n"
+        "mv = np.moveaxis(np.zeros((2, 3, 4)), 0, -1)\n"
+        "assert abs(math.sqrt(9) - 3.0) < 1e-9\n"
+        "print(int(g.sum()), m.shape, c.shape, mv.shape)",
+        deadline=monotonic() + 2,
+    )
+    assert sandbox.take_output() == "6 (2, 2, 2) (2, 2) (3, 4, 2)"
+
+    # Explicit imports still work alongside preloaded names.
+    sandbox.execute(
+        "import numpy as np\nimport math\nprint(int(np.sum([1, 2])))",
+        deadline=monotonic() + 2,
+    )
+    assert sandbox.take_output() == "3"
+
+    sandbox.execute(
+        "cols = np.c_[0:2000, 0:2000]\n"
+        "p = 2 ** np.int64(3)\n"
+        "assert p == 8\n"
+        "assert 1 < p < 16\n"
+        "cnt = 0\n"
+        "for i in range(10_000):\n"
+        "    if 0 <= i < 10_000:\n"
+        "        cnt += 1\n"
+        "assert cnt == 10_000\n"
+        "frame = np.zeros((480, 640, 3), dtype=np.uint8)\n"
+        "strip = np.hstack([frame, frame, frame, frame])\n"
+        "assert strip.shape == (480, 2560, 3)\n"
+        "assert (strip - strip).shape == (480, 2560, 3)\n"
+        "obs = np.zeros((2000, 2))\n"
+        "obs[0, 0] = 1.0\n"
+        "assert np.cov(obs, rowvar=False).shape == (2, 2)\n"
+        "print(cols.shape)",
+        deadline=monotonic() + 2,
+    )
+    assert sandbox.take_output() == "(2000, 2)"
+
+    for bad_expr in (
+        "bad = np.r_[0:5_000_000]",
+        "bad = np.r_[0:1_500_000, 0:1_500_000]",
+        "bad = np.c_[0:1_500_000, 0:1_500_000]",
+        "bad = np.mgrid[0:3000, 0:3000]",
+        "bad = np.zeros(np.int64(5_000_000))",
+        "bad = np.zeros((2000, 1)) + np.zeros((1, 2000))",
+        "bad = np.zeros((2000, 1)) == np.zeros((1, 2000))",
+        "bad = np.zeros((2000, 1)) < np.zeros((1, 2000))",
+        "bad = np.zeros((2000, 1)) @ np.zeros((1, 2000))",
+        "bad = np.outer(np.zeros(2000), np.zeros(2000))",
+        "f = np.zeros((480, 640, 3), dtype=np.uint8)\nbad = np.hstack([f] * 10)",
+        "bad = np.cov(np.zeros((2000, 2)), rowvar=True)",
+    ):
+        with pytest.raises(SandboxError, match="exceeds the cell limit"):
+            sandbox.execute(bad_expr, deadline=monotonic() + 2)
+    with pytest.raises(SandboxError, match="split sections exceed the cell limit"):
+        sandbox.execute("bad = np.array_split(np.zeros(10), 10_000)", deadline=monotonic() + 2)
+    with pytest.raises(SandboxError, match="capability 'random' is unavailable"):
+        sandbox.execute("bad = np.random", deadline=monotonic() + 2)
+
+
+def test_sandbox_ndarray_reductions_work_in_cold_process():
+    import os
+    import subprocess
+    import sys
+
+    src_dir = str(Path(__file__).resolve().parents[1] / "src")
+    script = (
+        "from time import monotonic\n"
+        "from longmech.runtime.sandbox import Sandbox\n"
+        "sb = Sandbox({}, lambda _v: None)\n"
+        "sb.execute(\n"
+        "    'a = np.array([[1.0, 2.0], [3.0, 5.0]])\\n'\n"
+        "    'assert a.sum() == 11.0 and a.min() == 1.0 and a.max() == 5.0\\n'\n"
+        "    'assert a.any() and a.all() and a.mean() == 2.75 and a.std() > 0\\n'\n"
+        "    'assert a.clip(0.0, 4.0).max() == 4.0 and a.round(1).sum() == 11.0\\n',\n"
+        "    deadline=monotonic() + 5,\n"
+        ")\n"
+    )
+    env = dict(os.environ)
+    env["PYTHONPATH"] = src_dir
+    proc = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
 
 
 def test_codex_startup_enospc_records_infrastructure_error(monkeypatch, tmp_path):

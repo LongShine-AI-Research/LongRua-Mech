@@ -6,6 +6,7 @@ import json
 import logging
 import re
 from pathlib import Path
+from typing import Any
 
 FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens")
 RECEIPT = "codex_usage.json"
@@ -26,9 +27,12 @@ def token_totals(usage: object) -> dict[str, int] | None:
     return counts
 
 
-def _events(path: Path):
-    with path.open(encoding="utf-8") as stream:
-        for line in stream:
+def _events(path: Path, *, offset: int = 0):
+    with path.open("rb") as stream:
+        if offset > 0:
+            stream.seek(offset)
+        for raw in stream:
+            line = raw.decode("utf-8")
             if line.strip():
                 item = json.loads(line)
                 if not isinstance(item, dict):
@@ -36,19 +40,26 @@ def _events(path: Path):
                 yield item
 
 
-def _completed_usage(log: Path) -> dict[str, int] | None:
-    events = list(_events(log))
+def _completed_usage(log: Path, *, offset: int = 0) -> tuple[dict[str, int] | None, int]:
+    events = list(_events(log, offset=offset))
     completed = [item for item in events if item.get("type") == "turn.completed"]
     started = sum(item.get("type") == "turn.started" for item in events)
     # Exec starts one top-level turn. Do not sum cumulative CLI snapshots in multi-turn logs.
     if started == len(completed) == 1 and not any(
         event.get("type") in {"turn.failed", "error"} for event in events
     ):
-        return token_totals(completed[0].get("usage"))
-    return None
+        return token_totals(completed[0].get("usage")), len(completed)
+    return None, len(completed)
 
 
-def capture_usage(directory: Path, home: Path, *, exited_cleanly: bool) -> None:
+def capture_usage(
+    directory: Path,
+    home: Path,
+    *,
+    exited_cleanly: bool,
+    events_offset: int = 0,
+    accumulator: dict[str, Any] | None = None,
+) -> None:
     """Keep counts and response IDs only. Interrupted sessions provide a lower bound."""
     responses: dict[str, dict[str, int]] = {}
     consistent = True
@@ -84,18 +95,52 @@ def capture_usage(directory: Path, home: Path, *, exited_cleanly: bool) -> None:
         token_totals({key: sum(usage[key] for usage in responses.values()) for key in FIELDS})
         if responses else None
     )
+    completed: dict[str, int] | None = None
+    completed_count = 0
     try:
-        completed = _completed_usage(directory / "codex_events.jsonl") if exited_cleanly else None
+        completed, completed_count = _completed_usage(
+            directory / "codex_events.jsonl", offset=events_offset
+        )
+        if not exited_cleanly:
+            completed = None
     except (OSError, ValueError):
         completed = None
-    totals = observed if responses else completed
-    complete = completed is not None and consistent and (not responses or observed == completed)
+    cur_totals = observed if responses else completed
+    cur_complete = completed is not None and consistent and (not responses or observed == completed)
+
+    if accumulator is None:
+        final_complete = cur_complete
+        final_ids = sorted(responses)
+        final_source = "codex_responses" if responses else "codex_turn" if completed else None
+        final_totals = cur_totals
+    else:
+        acc_responses: dict[str, dict[str, int]] = accumulator.setdefault("responses", {})
+        for uid, usage in responses.items():
+            if acc_responses.setdefault(uid, usage) != usage:
+                consistent = False
+        fallback_totals: list[dict[str, int]] = accumulator.setdefault("fallback_totals", [])
+        if not responses and cur_totals is not None:
+            fallback_totals.append(cur_totals)
+        prior_ok = bool(accumulator.get("prior_ok", True))
+        merged_items = [*acc_responses.values(), *fallback_totals]
+        final_totals = (
+            token_totals({key: sum(item[key] for item in merged_items) for key in FIELDS})
+            if merged_items else None
+        )
+        final_complete = prior_ok and cur_complete
+        accumulator["prior_ok"] = final_complete
+        accumulator["attempts"] = int(accumulator.get("attempts", 0)) + 1
+        final_ids = sorted(acc_responses)
+        final_source = (
+            "codex_responses" if acc_responses else "codex_turn" if fallback_totals else None
+        )
+
     temporary = directory / (RECEIPT + ".tmp")
     try:
         temporary.write_text(json.dumps({
-            "schema": SCHEMA, "complete": complete, "response_ids": sorted(responses),
-            "source": "codex_responses" if responses else "codex_turn" if completed else None,
-            "totals": totals,
+            "schema": SCHEMA, "complete": final_complete, "response_ids": final_ids,
+            "source": final_source,
+            "totals": final_totals,
         }) + "\n", encoding="utf-8")
         temporary.replace(directory / RECEIPT)
     except OSError:

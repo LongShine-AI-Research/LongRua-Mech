@@ -54,6 +54,7 @@ def test_unified_servo_parameters_share_single_source_of_truth():
 def test_agent_config_defaults_and_ablation_flags(monkeypatch, tmp_path):
     monkeypatch.setenv("LONGMECH_RESULT_DIR", str(tmp_path))
     default = AgentConfig()
+    assert default.budget_s == 5400.0
     assert default.spine_policy == "preconditioned"
     assert default.enable_refinement is True
     assert default.builtin_spine is True
@@ -534,4 +535,280 @@ def test_native_move_pose_clears_height_cache_on_unblocked_motion_and_refinement
         "invoked_calls": 2,
         "accepted_calls": 1,
         "accepted_deltas_mm": [4.25],
+    }
+
+
+def test_route_a_support_witness_flat_pad_container_and_wrist_rotation(monkeypatch):
+    from types import SimpleNamespace
+
+    from longmech.protocol.robodojo import sight
+    from longmech.protocol.robodojo import tools as rd_tools
+    from longmech.runtime.guards import HostGuardPolicy, PlacementGuard, guard_evidence
+
+    head_view = sight.head_view()
+    rows, cols = np.mgrid[0:480, 0:640]
+
+    def _pad_mask(cx, cy, z_plane, half=0.05):
+        xy, ok = head_view.on_plane(rows, cols, float(z_plane))
+        return ok & (np.abs(xy[..., 0] - cx) <= half) & (np.abs(xy[..., 1] - cy) <= half)
+
+    class FakeSam3:
+        def segment(self, _img, *, text_prompt=None, point=None, min_score=0.2):
+            m = _pad_mask(0.0, -0.12, kin.TABLE_Z, half=0.05)
+            return SimpleNamespace(found=True, score=0.92, box=[0, 0, 10, 10], mask=m)
+
+    def _ik(xyz, *, pitch=90.0, roll=0.0, yaw=0.0):
+        return list(kin.best_solution("right", np.vstack([
+            np.hstack([kin.orientation(pitch, roll, yaw), [[xyz[0]], [xyz[1]], [xyz[2]]]]),
+            [[0.0, 0.0, 0.0, 1.0]],
+        ]), [0.0] * 6).q)
+
+    class RouteADevice:
+        def __init__(self):
+            self.actions = []
+            self.occluded = False
+            self.state = {
+                "left_arm_joint_state": [0.0] * 6,
+                "left_ee_joint_state": [1.0],
+                "right_arm_joint_state": [0.0] * 6,
+                "right_ee_joint_state": [1.0],
+            }
+
+        def get_obs(self):
+            return {
+                "extra_info": {"detailed_instruction": "Test workspace."},
+                "state": self.state,
+                "vision": {"cam_head": {"color": np.zeros((480, 640, 3), dtype=np.uint8)}},
+                "additional_info": {"longmech": {"step": len(self.actions), "step_limit": 400}},
+            }
+
+        def step(self, action):
+            self.actions.append(action)
+            ee = float(action["right_ee_joint_state"][0])
+            self.state = dict(action)
+            if ee <= 0.05:
+                self.state["right_ee_joint_state"] = [0.30]
+            return self.get_obs(), 0.0, False, {}
+
+    dev = RouteADevice()
+    backend = NativeBackend(dev, segmenter=FakeSam3(), enable_refinement=False)
+    guard = PlacementGuard(
+        HostGuardPolicy(release_guard=True), observe=backend.observe_release, enforce=True,
+    )
+    backend.pin_placement_guard(guard, guard_evidence)
+    robot = RoboDojoRobot(backend, enable_servo_tools=True)
+
+    prompts = {
+        "wooden pad": {
+            "found": True, "views": 2, "score": 0.9, "robot_px_fraction": 0.0,
+            "center_xyz": [0.28, -0.15, kin.TABLE_Z], "top_z": kin.TABLE_Z, "bottom_z": kin.TABLE_Z,
+            "length_m": 0.12, "width_m": 0.12, "long_axis_deg": 0.0,
+        },
+        "flat orange pad": {
+            "found": True, "views": 1, "score": 0.9, "robot_px_fraction": 0.0,
+            "geometry_error": "too little of it above the table (flat, far or hidden)",
+        },
+        "white plastic basket": {
+            "found": True, "views": 2, "score": 0.9, "robot_px_fraction": 0.0,
+            "center_xyz": [0.28, -0.15, kin.TABLE_Z + 0.07],
+            "top_z": kin.TABLE_Z + 0.14, "bottom_z": kin.TABLE_Z,
+            "length_m": 0.18, "width_m": 0.18, "long_axis_deg": 0.0,
+        },
+        "tall inverted cup": {
+            "found": True, "views": 2, "score": 0.9, "robot_px_fraction": 0.0,
+            "center_xyz": [0.20, -0.20, kin.TABLE_Z + 0.045],
+            "top_z": kin.TABLE_Z + 0.09, "bottom_z": kin.TABLE_Z,
+            "length_m": 0.07, "width_m": 0.07, "long_axis_deg": 0.0,
+        },
+    }
+
+    def fake_locate(_p, text_prompt=None, **_kw):
+        if dev.occluded:
+            return {"found": False, "views": 1}
+        return prompts.get(text_prompt, {"found": False, "views": 0})
+
+    monkeypatch.setattr(rd_tools, "locate", fake_locate)
+    monkeypatch.setattr(
+        rd_tools,
+        "measure",
+        lambda _p, text_prompt=None, **_kw: {
+            "text_prompt": text_prompt,
+            "cameras": ["cam_head", "cam_right_wrist"],
+            "confidence": {"level": "S"},
+            "needs_view": False,
+            "fused_center_xyz": [0.28, -0.15, kin.TABLE_Z + 0.22],
+        },
+    )
+
+    def _set_tcp(xyz):
+        dev.state["right_arm_joint_state"] = _ik(xyz)
+        backend._env._replace(dev.get_obs())
+
+    # 1. Named planar witness persists across occlusion, while flat <4mm pad resolves on TABLE_Z.
+    assert robot.locate("wooden pad").found
+    assert robot.locate("flat orange pad").found
+    assert robot.locate("white plastic basket").found
+    _set_tcp((0.20, -0.20, kin.TABLE_Z + 0.015))
+    robot.set_gripper("right", robot.CLOSE)
+    _set_tcp((0.28, -0.15, kin.TABLE_Z + 0.015))
+    dev.occluded = True
+    robot.prepare_release("right", "tile", "wooden pad", mode="planar")
+    assert robot.set_gripper("right", robot.OPEN).opening == pytest.approx(1.0, abs=0.01)
+    assert backend.last_release_decision("right")["status"] == "pass"
+
+    _set_tcp((0.0, -0.12, kin.TABLE_Z + 0.015))
+    robot.set_gripper("right", robot.CLOSE)
+    robot.prepare_release("right", "tile", "flat orange pad", mode="planar")
+    assert robot.set_gripper("right", robot.OPEN).opening == pytest.approx(1.0, abs=0.01)
+    assert backend.last_release_decision("right")["status"] == "pass"
+
+    # Mid-air release over flat orange pad must still be refused.
+    _set_tcp((0.0, -0.12, kin.TABLE_Z + 0.015))
+    robot.set_gripper("right", robot.CLOSE)
+    robot.prepare_release("right", "tile", "flat orange pad", mode="planar")
+    _set_tcp((0.0, -0.12, kin.TABLE_Z + 0.18))
+    with pytest.raises(ReleaseRefused):
+        robot.set_gripper("right", robot.OPEN)
+
+    # 2. Container witness + bottom_z fallback works when wording shifts and floor is occluded.
+    _set_tcp((0.28, -0.15, kin.TABLE_Z + 0.12))
+    robot.prepare_release(
+        "right", "toy", "white plastic bin", "inside bottom of bin", mode="container",
+    )
+    assert robot.set_gripper("right", robot.OPEN).opening == pytest.approx(1.0, abs=0.01)
+    assert backend.last_release_decision("right")["status"] == "pass"
+
+    _set_tcp((0.20, -0.20, kin.TABLE_Z + 0.015))
+    robot.set_gripper("right", robot.CLOSE)
+    robot.prepare_release(
+        "right", "toy", "white plastic bin", "inside bottom of bin", mode="container",
+    )
+    _set_tcp((0.05, -0.15, kin.TABLE_Z + 0.12))
+    with pytest.raises(ReleaseRefused):
+        robot.set_gripper("right", robot.OPEN)
+    _set_tcp((0.28, -0.15, kin.TABLE_Z + 0.29))
+    with pytest.raises(ReleaseRefused):
+        robot.set_gripper("right", robot.OPEN)
+
+    # 3. Descriptive tabletop prompt + move_pose(..., gripper=1) clearance + wrist rotation.
+    dev.occluded = False
+    _set_tcp((0.20, -0.20, kin.TABLE_Z + 0.015))
+    assert robot.locate("tall inverted cup").found
+    dev.occluded = True
+    backend.execute_tool("move_pose", {
+        "arm": "right", "xyz": [0.20, -0.20, kin.TABLE_Z + 0.075], "gripper": 1,
+    })
+    assert backend._grasp_clearance["right"] > 0.04
+    robot.prepare_release("right", "tall cup", "brown wooden tabletop", mode="planar")
+    backend.execute_tool("move_pose", {
+        "arm": "right", "xyz": [0.32, -0.15, kin.TABLE_Z + 0.075],
+    })
+    assert robot.set_gripper("right", robot.OPEN).opening == pytest.approx(1.0, abs=0.01)
+    assert backend.last_release_decision("right")["status"] == "pass"
+
+    # In-place wrist rotation preserves seated_insertion + hanging measure() anchor fallback.
+    robot.set_gripper("right", robot.CLOSE)
+    _set_tcp((0.28, -0.15, kin.TABLE_Z + 0.10))
+    tcp_ins = rd_tools._tcp("right", dev.state["right_arm_joint_state"])
+    backend._last_insert["right"] = {
+        "tcp_xyz": list(tcp_ins), "target_xyz": list(tcp_ins),
+        "insertion_depth_m": 0.01, "target_depth_m": 0.01,
+        "contact_engaged": True, "lateral_error_m": 0.001, "axis_error_deg": 0.5,
+    }
+    backend.execute_tool("move_pose", {
+        "arm": "right", "xyz": list(tcp_ins), "yaw": 30.0,
+    })
+    assert "right" in backend._last_insert
+    assert robot.set_gripper("right", robot.OPEN).opening == pytest.approx(1.0, abs=0.01)
+
+    robot.measure("wooden peg")
+    assert "wooden peg" in backend._support_witnesses
+    assert backend._support_witnesses["wooden peg"]["anchor_only"] is True
+    robot.set_gripper("right", robot.CLOSE)
+    _set_tcp((0.28, -0.15, kin.TABLE_Z + 0.22))
+    tcp_hang = rd_tools._tcp("right", dev.state["right_arm_joint_state"])
+    backend._last_contact["right"] = {"tcp": list(tcp_hang), "engaged": True}
+    robot.prepare_release("right", "mug", "wooden peg", mode="hanging")
+    assert robot.set_gripper("right", robot.OPEN).opening == pytest.approx(1.0, abs=0.01)
+    assert backend.last_release_decision("right")["status"] == "pass"
+
+
+def test_serve_clamps_budget_to_preserve_episode_home_reserve(monkeypatch, tmp_path):
+    import json
+
+    monkeypatch.setenv("LONGMECH_RESULT_DIR", str(tmp_path))
+
+    class LimitedStatusDevice(JointDevice):
+        def __init__(self, step: int, limit: int) -> None:
+            super().__init__(stop_after=limit, blocked=False)
+            self.step_count = step
+            self.limit = limit
+
+        def get_obs(self):
+            obs = super().get_obs()
+            obs["additional_info"] = {
+                "longmech": {"step": self.step_count, "step_limit": self.limit}
+            }
+            return obs
+
+        def step(self, action):
+            obs, reward, done, info = super().step(action)
+            self.step_count += 1
+            obs["additional_info"] = {
+                "longmech": {"step": self.step_count, "step_limit": self.limit}
+            }
+            return obs, reward, done, info
+
+    for start_step, expected_max in ((350, 25), (370, 5), (372, 4), (380, 4)):
+        dev = LimitedStatusDevice(step=start_step, limit=400)
+        robot = RoboDojoRobot(NativeBackend(dev, enable_refinement=False))
+        res = robot.serve(
+            "insert",
+            target(),
+            axis=(0, 1, 0),
+            depth_m=0.04,
+            tol_m=0.002,
+            sigma_m=0.004,
+            arm="right",
+            search="spiral",
+            verify="pull",
+            max_steps=80,
+        )
+        logged = json.loads((tmp_path / "serve.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+        assert logged["params"]["max_steps"] == expected_max
+        assert 3 <= res["steps_used"] <= expected_max
+        if 400 - start_step >= 30:
+            assert 400 - dev.step_count >= 25
+
+
+def test_serve_logs_axial_shadow_to_jsonl_without_exposing_to_policy(monkeypatch, tmp_path):
+    import json
+
+    from longmech.mechanisms.contact.backend import RefinementResult
+
+    monkeypatch.setenv("LONGMECH_RESULT_DIR", str(tmp_path))
+    backend = NativeBackend(JointDevice(stop_after=10, blocked=False), enable_refinement=False)
+    backend._primitives.refine_target = lambda target_xyz, axis, tol_m: RefinementResult(
+        xyz=None,
+        status="fallback_insufficient_views",
+        axial_shadow={"candidate_xyz": [0.1, 0.2, 0.8], "confidence": 0.91},
+    )
+    res = RoboDojoRobot(backend).serve(
+        "insert",
+        target(),
+        axis=(0, 1, 0),
+        depth_m=0.04,
+        tol_m=0.002,
+        sigma_m=0.004,
+        arm="right",
+        search="spiral",
+        verify="pull",
+        max_steps=8,
+    )
+    assert "axial_shadow" not in (res.get("refinement_telemetry") or {})
+    assert "axial_shadow" not in repr(res)
+    logged = json.loads((tmp_path / "serve.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    assert logged["result"]["refinement_telemetry"]["axial_shadow"] == {
+        "candidate_xyz": [0.1, 0.2, 0.8],
+        "confidence": 0.91,
     }

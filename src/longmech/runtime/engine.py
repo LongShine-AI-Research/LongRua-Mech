@@ -7,14 +7,15 @@ import json
 import os
 import signal
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import asdict, dataclass, replace
 from functools import wraps
 from hashlib import sha256
 from importlib import import_module
 from pathlib import Path
 from queue import Empty, Queue
-from threading import Thread, Timer
-from time import monotonic
+from threading import Lock, Thread, Timer
+from time import monotonic, sleep
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -164,12 +165,43 @@ def _call_provider(provider: Provider, history: tuple[Message, ...], deadline: f
     raise EpisodeFinished("the action port closed")
 
 
-def _codex_events(path: Path) -> tuple[int, bool, str]:
+_CODEX_RETRY_BACKOFF_S: tuple[float, ...] = (2.0, 4.0, 6.0, 10.0)
+_SAFETY_BLOCK_TOKENS: tuple[str, ...] = (
+    "blocked by our safety systems",
+    "potentially unintended activity",
+)
+_TRANSIENT_PROVIDER_TOKENS: tuple[str, ...] = (
+    "rate limit",
+    "too many requests",
+    "overloaded",
+    "bad gateway",
+    "service unavailable",
+    "gateway timeout",
+    "connection reset",
+    "stream disconnected",
+    "error sending request",
+    "unexpected eof",
+)
+
+
+def _ensure_trailing_newline(path: Path) -> None:
+    with suppress(OSError):
+        if path.is_file() and path.stat().st_size > 0:
+            with path.open("rb+") as handle:
+                handle.seek(-1, os.SEEK_END)
+                if handle.read(1) != b"\n":
+                    handle.write(b"\n")
+
+
+def _codex_events(path: Path, *, offset: int = 0) -> tuple[int, bool, str]:
     started = completed = 0
     failed = False
     detail = ""
-    with path.open(encoding="utf-8", errors="replace") as stream:
-        for line in stream:
+    with path.open("rb") as stream:
+        if offset > 0:
+            stream.seek(offset)
+        for raw_line in stream:
+            line = raw_line.decode("utf-8", errors="replace")
             try:
                 event = json.loads(line)
             except ValueError:
@@ -187,10 +219,10 @@ def _codex_events(path: Path) -> tuple[int, bool, str]:
     return max(started, completed), failed, detail
 
 
-def _stderr_tail(path: Path) -> str:
+def _stderr_tail(path: Path, *, offset: int = 0) -> str:
     with path.open("rb") as stream:
         size = stream.seek(0, os.SEEK_END)
-        stream.seek(max(0, size - 4000))
+        stream.seek(max(offset, size - 4000))
         return stream.read().decode("utf-8", errors="replace").strip()
 
 
@@ -275,9 +307,14 @@ class EpisodeEngine:
             set_refinement(config.enable_refinement)
         robot = RoboDojoRobot(backend, enable_servo_tools=config.enable_servo_tools, custody=ledger)
         _pin_guards(config, robot, backend, self._placement_guard, ledger)
+        prompt_members = robot.POLICY_MEMBERS
+        api_members = (
+            (*prompt_members, "prepare_release")
+            if not config.stepwise and "prepare_release" not in prompt_members
+            else prompt_members
+        )
         spine = _spine(config)
-        members = robot.POLICY_MEMBERS
-        api = _RobotCapabilities(robot, members)
+        api = _RobotCapabilities(robot, api_members)
         bindings = {name: _wrapped(value, api, robot) if not isinstance(value, type) else value
                     for name, value in spine.items()}
         if spine:
@@ -310,7 +347,7 @@ class EpisodeEngine:
             return tuple(robot.artifact(f"{camera}.png", step=step) for camera in cameras)
 
         prompt = build_prompt(
-            observation.spec, robot, members, spine=spine, runtime=config.runtime,
+            observation.spec, robot, prompt_members, spine=spine, runtime=config.runtime,
             max_turns=config.max_turns, spine_policy=config.spine_policy, stepwise=config.stepwise,
         )
         payload = prompt.encode("utf-8")
@@ -320,6 +357,8 @@ class EpisodeEngine:
         finished = False
         summary = ""
         cell_calls = 0
+        cell_lock = Lock()
+        recent_cells: list[tuple[int, str, str]] = []
 
         def stop() -> str | None:
             if monotonic() >= deadline:
@@ -335,69 +374,222 @@ class EpisodeEngine:
 
         def execute_cell(code: str) -> tuple[str, tuple[bytes, ...]]:
             nonlocal cell_calls
-            if finished or stop():
-                return "The episode is closed. No cell executed.", ()
-            if cell_calls >= config.max_turns:
-                return "Cell budget exhausted. Call finish with your observed outcome.", ()
-            cell_calls += 1
-            displayed.clear()
-            error = ""
-            try:
-                if config.stepwise:
-                    _check_stepwise_cell(code, members)
-                repl.execute(code, deadline=deadline)
-            except EpisodeFinished:
-                error = "The action port closed. No further motion is possible."
-            except (Exception, CellLimit) as exc:
-                error = recovery_feedback(exc)
-            text = "\n".join(filter(None, (repl.take_output(), error))) or "Cell complete."
-            if config.feedback == "state":
-                text += f"\n{robot.state()}"
-            requested = tuple(robot.take_images()) + tuple(displayed)
-            images = () if config.images == "none" else requested[:8]
-            if config.images == "always" and not backend.episode_over():
-                images += snapshots()
-            if config.runtime == "codex" and cell_calls == config.max_turns:
-                text += "\nCell budget exhausted. Call finish with your observed outcome."
-            log_call("python", code=code[:16_000], output=text, images=len(images))
-            return text, images
+            with cell_lock:
+                if finished or stop():
+                    return "The episode is closed. No cell executed.", ()
+                if cell_calls >= config.max_turns:
+                    return "Cell budget exhausted. Call finish with your observed outcome.", ()
+                cell_calls += 1
+                displayed.clear()
+                error = ""
+                try:
+                    if config.stepwise:
+                        _check_stepwise_cell(code, prompt_members)
+                    repl.execute(code, deadline=deadline)
+                except EpisodeFinished:
+                    error = "The action port closed. No further motion is possible."
+                except (Exception, CellLimit) as exc:
+                    error = recovery_feedback(exc)
+                text = "\n".join(filter(None, (repl.take_output(), error))) or "Cell complete."
+                if config.feedback == "state":
+                    text += f"\n{robot.state()}"
+                if not backend.episode_over():
+                    step_lim = backend.step_limit()
+                    used_steps = backend.env_steps()
+                    if (
+                        isinstance(step_lim, int)
+                        and not isinstance(step_lim, bool)
+                        and step_lim > 0
+                        and isinstance(used_steps, int)
+                        and not isinstance(used_steps, bool)
+                    ):
+                        rem_steps = max(0, step_lim - used_steps)
+                        rem_time = max(0.0, deadline - monotonic())
+                        footer = (
+                            f"[budget: step {used_steps}/{step_lim} ({rem_steps} left), "
+                            f"cell {cell_calls}/{config.max_turns}]"
+                        )
+                        low_steps = rem_steps <= max(50, int(0.18 * step_lim))
+                        low_time = config.budget_s >= 600.0 and rem_time < 0.20 * config.budget_s
+                        if low_steps or low_time:
+                            hint = (
+                                "prioritize essential actions and reserve >=25 steps for home()"
+                                if config.stepwise
+                                else "consolidate free-space transit and reserve >=25 steps "
+                                "for home()"
+                            )
+                            footer += f" — low budget: {hint}"
+                        text += f"\n{footer}"
+                requested = tuple(robot.take_images()) + tuple(displayed)
+                images = () if config.images == "none" else requested[:8]
+                if config.images == "always" and not backend.episode_over():
+                    images += snapshots()
+                if config.runtime == "codex" and cell_calls == config.max_turns:
+                    text += "\nCell budget exhausted. Call finish with your observed outcome."
+                log_call("python", code=code[:16_000], output=text, images=len(images))
+                recent_cells.append((cell_calls, code.strip()[:320], text.strip()[:320]))
+                if len(recent_cells) > 2:
+                    del recent_cells[:-2]
+                return text, images
 
         def finish_episode(status: str, text: str) -> str:
             nonlocal finished, summary
-            if not finished:
-                finished, summary = True, text[:500]
-                log_call("finish", status=status, summary=summary)
-            return "Episode finish recorded. End the turn without further actions."
+            with cell_lock:
+                if not finished:
+                    finished, summary = True, text[:500]
+                    log_call("finish", status=status, summary=summary)
+                return "Episode finish recorded. End the turn without further actions."
 
         if config.runtime == "codex":
             record["reason"] = "codex_startup_failed"
             if reason := stop():
                 record["reason"] = reason
             else:
-                result = CodexRuntime(config).run(
-                    directory, initial_images, execute_cell=execute_cell,
-                    finish_episode=finish_episode, stop=stop, cancel=backend.cancel,
-                )
-                turns, failed, detail = _codex_events(directory / "codex_events.jsonl")
-                record["turns"] = turns
-                stopped = result.stop_reason is not None and result.returncode in (
-                    0, -signal.SIGTERM, -signal.SIGKILL,
-                )
-                no_activity = turns == 0 and record["calls"] == 0
-                startup_failed = no_activity and result.stop_reason != "action_port_closed"
-                if startup_failed or (not stopped and (result.returncode != 0 or failed)):
-                    if not no_activity:
-                        record["reason"] = "codex_process_failed"
-                    details = detail or _stderr_tail(directory / "codex_stderr.txt")
-                    raise ProviderError(
-                        f"Codex exited with code {result.returncode} "
-                        f"after {turns} turns and {record['calls']} calls. {details}"
+                events_path = directory / "codex_events.jsonl"
+                stderr_path = directory / "codex_stderr.txt"
+                total_turns = 0
+                safety_retries = 0
+                last_retry_category = "provider_transient"
+                retry_audit: list[dict[str, Any]] = []
+                usage_acc: dict[str, Any] = {
+                    "responses": {},
+                    "fallback_totals": [],
+                    "prior_ok": True,
+                    "attempts": 0,
+                }
+                for attempt in range(len(_CODEX_RETRY_BACKOFF_S) + 1):
+                    rt = CodexRuntime(config)
+                    rt._usage_accumulator = usage_acc
+                    rt._append_logs = attempt > 0
+                    run_images = initial_images
+                    if attempt > 0:
+                        _ensure_trailing_newline(events_path)
+                        _ensure_trailing_newline(stderr_path)
+                    events_offset = (
+                        events_path.stat().st_size if rt._append_logs and events_path.is_file()
+                        else 0
                     )
-                record["reason"] = (
-                    "finished" if finished else result.stop_reason or (
-                        "turn_budget" if cell_calls >= config.max_turns else "codex_exited"
+                    stderr_offset = (
+                        stderr_path.stat().st_size if rt._append_logs and stderr_path.is_file()
+                        else 0
                     )
-                )
+                    rt._events_offset = events_offset
+                    if attempt > 0 and record["calls"] > 0:
+                        if config.images != "none":
+                            try:
+                                run_images = snapshots(-1)
+                            except Exception:
+                                run_images = initial_images
+                        rem_cells = max(0, config.max_turns - cell_calls)
+                        step_lim = backend.step_limit()
+                        used_steps = backend.env_steps()
+                        step_info = (
+                            f"Native action budget: {used_steps}/{step_lim} used."
+                            if isinstance(step_lim, int)
+                            and not isinstance(step_lim, bool)
+                            and step_lim > 0
+                            and isinstance(used_steps, int)
+                            and not isinstance(used_steps, bool)
+                            else ""
+                        )
+                        cause_desc = (
+                            "an upstream safety-filter interruption (single recovery retry)"
+                            if last_retry_category == "safety_filter"
+                            else "a transient provider transport or rate-limit interruption"
+                        )
+                        recent_block = ""
+                        if recent_cells:
+                            rendered_cells = "\n".join(
+                                f"- Cell {idx} code: {c_code!r} -> output: {c_out!r}"
+                                for idx, c_code, c_out in recent_cells
+                            )
+                            recent_block = f"Recent executed cells:\n{rendered_cells}\n"
+                        resume_text = (
+                            prompt
+                            + "\n\n## Session continuation\n"
+                            + f"The previous CLI session ended after {record['calls']} tool calls "
+                            + f"due to {cause_desc}.\n"
+                            + f"Remaining cell quota: {rem_cells} of {config.max_turns} cells "
+                            + f"({cell_calls} cells already used — ignore the initial "
+                            + f"{config.max_turns}-cell ceiling above).\n"
+                            + (f"{step_info}\n" if step_info else "")
+                            + "Preserved Python variables in scope: "
+                            + f"{repl.user_bindings_summary()}.\n"
+                            + recent_block
+                            + "Live robot state is preserved. Call `robo.state()` (and "
+                            + "`robo.show(...)` if needed) to confirm current geometry and "
+                            + "continue within the remaining budget.\n"
+                        )
+                        rt._resume_prompt = resume_text.encode("utf-8")
+                        (directory / f"resume_prompt_attempt_{attempt}.txt").write_bytes(
+                            rt._resume_prompt
+                        )
+                    result = rt.run(
+                        directory, run_images, execute_cell=execute_cell,
+                        finish_episode=finish_episode, stop=stop, cancel=backend.cancel,
+                    )
+                    with cell_lock:
+                        pass
+                    turns, failed, detail = _codex_events(events_path, offset=events_offset)
+                    total_turns += turns
+                    record["turns"] = total_turns
+                    stopped = result.stop_reason is not None and result.returncode in (
+                        0, -signal.SIGTERM, -signal.SIGKILL,
+                    )
+                    no_activity = turns == 0 and record["calls"] == 0
+                    startup_failed = no_activity and result.stop_reason != "action_port_closed"
+                    if finished:
+                        record["reason"] = "finished"
+                        break
+                    if startup_failed or (not stopped and (result.returncode != 0 or failed)):
+                        details = detail or _stderr_tail(stderr_path, offset=stderr_offset)
+                        low = details.lower()
+                        is_safety = any(tok in low for tok in _SAFETY_BLOCK_TOKENS)
+                        is_network = any(tok in low for tok in _TRANSIENT_PROVIDER_TOKENS)
+                        can_retry_kind = (
+                            (is_safety and safety_retries < 1)
+                            or (not is_safety and is_network)
+                        )
+                        retryable = (
+                            attempt < len(_CODEX_RETRY_BACKOFF_S)
+                            and can_retry_kind
+                            and not stopped
+                            and result.stop_reason is None
+                            and not finished
+                            and not stop()
+                        )
+                        if retryable:
+                            last_retry_category = (
+                                "safety_filter" if is_safety else "provider_transient"
+                            )
+                            if is_safety:
+                                safety_retries += 1
+                            retry_audit.append({
+                                "attempt": attempt + 1,
+                                "category": last_retry_category,
+                                "calls_before": record["calls"],
+                                "turns_before": record["turns"],
+                            })
+                            record["codex_retries"] = list(retry_audit)
+                            wait_s = min(
+                                _CODEX_RETRY_BACKOFF_S[attempt],
+                                max(0.0, deadline - monotonic() - 1.0),
+                            )
+                            if wait_s > 0.0:
+                                sleep(wait_s)
+                            continue
+                        if record["turns"] > 0 or record["calls"] > 0:
+                            record["reason"] = "codex_process_failed"
+                        raise ProviderError(
+                            f"Codex exited with code {result.returncode} "
+                            f"after {record['turns']} turns and {record['calls']} calls. {details}"
+                        )
+                    record["reason"] = (
+                        "finished" if finished else result.stop_reason or (
+                            "turn_budget" if cell_calls >= config.max_turns else "codex_exited"
+                        )
+                    )
+                    break
         else:
             record["reason"] = "provider_error"
             record["reason"] = self._run_provider(

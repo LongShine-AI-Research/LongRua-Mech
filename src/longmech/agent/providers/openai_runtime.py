@@ -7,7 +7,7 @@ import os
 from collections.abc import Callable
 
 from ..config import AgentConfig
-from .provider_wire import Message, ProviderError, post_json
+from .provider_wire import Message, ProviderError, frame_for_wire, post_json
 
 
 def openai_payload(config: AgentConfig, messages: tuple[Message, ...]) -> dict:
@@ -17,9 +17,10 @@ def openai_payload(config: AgentConfig, messages: tuple[Message, ...]) -> dict:
         if message.images:
             content = [{"type": "text", "text": message.text}]
             for image in message.images:
-                inline = base64.b64encode(image).decode("ascii")
+                payload, fmt = frame_for_wire(image)
+                inline = base64.b64encode(payload).decode("ascii")
                 content.append({"type": "image_url", "image_url": {
-                    "url": f"data:image/png;base64,{inline}",
+                    "url": f"data:image/{fmt};base64,{inline}",
                 }})
         history.append({"role": message.role, "content": content})
     return {

@@ -23,8 +23,14 @@ from longmech.runtime.freeze import FreezeVerificationError, validate_deployment
 
 _LOG = logging.getLogger(__name__)
 
+try:
+    from XPolicyLab.model_template import ModelTemplate
+except ImportError:  # Standalone unit tests run without an XPolicyLab checkout.
+    class ModelTemplate:  # type: ignore[no-redef]
+        """Minimal fallback matching XPolicyLab.model_template.ModelTemplate."""
 
-class Model:
+
+class Model(ModelTemplate):
     def __init__(self, deploy_cfg: Mapping[str, Any]) -> None:
         if deploy_cfg.get("num_envs", 1) != 1:
             raise ValueError("LongMech requires num_envs == 1")
@@ -97,6 +103,18 @@ class Model:
 
     def get_action(self) -> list[dict[str, list[float]]] | None:
         return self._port.get_action()
+
+    def update_obs_batch(self, obs_list: list[dict[str, Any]]) -> None:
+        if len(obs_list) != 1:
+            raise ValueError("LongMech requires num_envs == 1")
+        self.update_obs(obs_list[0])
+
+    def get_action_batch(
+        self, env_idx_list: list[int] | None = None
+    ) -> list[list[dict[str, list[float]]] | None]:
+        if env_idx_list is not None and len(env_idx_list) != 1:
+            raise ValueError("LongMech requires num_envs == 1")
+        return [self.get_action()]
 
     def close_episode(self) -> str | None:
         with self._episode_lock:

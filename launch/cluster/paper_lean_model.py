@@ -226,6 +226,8 @@ class Model:
                         return code
 
                     class _ManagedPopen:
+                        __class_getitem__ = classmethod(lambda cls, _item: cls)
+
                         def __init__(self, *args: Any, **kwargs: Any) -> None:
                             self._proc = original_popen(*args, **kwargs)
 
@@ -272,7 +274,12 @@ class Model:
                 reason = "evaluator_closed"
             temporary = out / "episode_record.tmp"
             temporary.write_text(json.dumps({
-                "config": asdict(config), "status": "completed" if completed else "failed",
+                "config": asdict(config),
+                "status": (
+                    "completed"
+                    if completed
+                    else ("infra_error" if status == "boot_error" else "failed")
+                ),
                 "reason": reason,
                 "turns": generation.get("turns") or 0,
             }) + "\n", encoding="utf-8")

@@ -239,6 +239,23 @@ class RoboDojoContactBackend(ContactBackend):
                 return int(status["step"])
         return None
 
+    def remaining_episode_steps(self) -> int | None:
+        get_status = getattr(self.primitives.env, "get_status", None)
+        env_status = get_status() if callable(get_status) else {}
+        cur = self._status if isinstance(self._status, dict) else {}
+        base = env_status if isinstance(env_status, dict) else {}
+        step = cur.get("step", base.get("step"))
+        limit = cur.get("step_limit", base.get("step_limit"))
+        if (
+            isinstance(step, int)
+            and not isinstance(step, bool)
+            and isinstance(limit, int)
+            and not isinstance(limit, bool)
+            and limit > 0
+        ):
+            return max(0, limit - step)
+        return None
+
 
 def serve(
     primitives: Any,

@@ -48,11 +48,12 @@ class RefinementResult:
     ray_angle_deg: float | None = None
     delta_mm: float = 0.0
     reason: str = ""
+    axial_shadow: dict[str, Any] | None = None
 
     def telemetry(self) -> dict[str, Any]:
         """Return a JSON-safe diagnostic summary of the refinement attempt."""
 
-        return {
+        out: dict[str, Any] = {
             "status": self.status,
             "cameras_considered": list(self.cameras_considered),
             "cameras_used": list(self.cameras_used),
@@ -72,6 +73,9 @@ class RefinementResult:
             "delta_mm": round(float(self.delta_mm), 4),
             "reason": self.reason,
         }
+        if self.axial_shadow is not None:
+            out["axial_shadow"] = dict(self.axial_shadow)
+        return out
 
 
 @dataclass(frozen=True)

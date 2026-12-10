@@ -37,7 +37,7 @@ def test_profiles_share_the_agent_defaults():
             "builtin_spine": True,
             "spine_policy": "preconditioned",
             "enable_servo_tools": True,
-            "host_guards": True,
+            "host_guards": False,
             "enable_refinement": True,
         },
         "deploy.none.yml": {
@@ -47,7 +47,7 @@ def test_profiles_share_the_agent_defaults():
             "builtin_spine": False,
             "spine_policy": "none",
             "enable_servo_tools": True,
-            "host_guards": True,
+            "host_guards": False,
             "enable_refinement": True,
         },
         "deploy.strict.yml": {
@@ -57,7 +57,7 @@ def test_profiles_share_the_agent_defaults():
             "builtin_spine": True,
             "spine_policy": "strict",
             "enable_servo_tools": True,
-            "host_guards": True,
+            "host_guards": False,
             "enable_refinement": True,
         },
         "deploy.advisory.yml": {
@@ -87,7 +87,7 @@ def test_profiles_share_the_agent_defaults():
             "builtin_spine": True,
             "spine_policy": "preconditioned",
             "enable_servo_tools": True,
-            "host_guards": True,
+            "host_guards": False,
             "enable_refinement": True,
         },
         "deploy.v2.yml": {
@@ -97,7 +97,7 @@ def test_profiles_share_the_agent_defaults():
             "builtin_spine": True,
             "spine_policy": "preconditioned",
             "enable_servo_tools": True,
-            "host_guards": True,
+            "host_guards": False,
             "enable_refinement": True,
         },
     }

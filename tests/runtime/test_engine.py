@@ -197,3 +197,58 @@ def test_opening_at_the_native_port(opening, status, enforce, dispatched):
     assert len(audit) == int(opening > 0.0)
     if audit:
         assert (audit[0]["applied"], audit[0]["vetoed"]) == (dispatched, not dispatched)
+
+
+def test_episode_engine_emits_budget_footer_and_low_budget_warning():
+    class LimitedStation(Station):
+        def __init__(self, limit: int) -> None:
+            super().__init__()
+            self.limit = limit
+
+        def get_obs(self):
+            obs = super().get_obs()
+            obs["additional_info"] = {
+                "longmech": {"step": len(self.actions), "step_limit": self.limit}
+            }
+            return obs
+
+    seen_texts = []
+    seen_prompts = []
+
+    class CaptureProvider:
+        def complete(self, messages, *, timeout_s):
+            if len(messages) == 1:
+                seen_prompts.append(messages[0].text)
+                return '```python\nrobo.set_gripper("left", robo.CLOSE)\n```'
+            seen_texts.append(messages[-1].text)
+            return '{"finish":"Done."}'
+
+    res = EpisodeEngine(
+        AgentConfig(runtime="openai", builtin_spine=False, images="none"),
+        CaptureProvider(),
+    ).run(NativeBackend(LimitedStation(limit=10)))
+    assert res.reason == "finished"
+    assert len(seen_texts) == 1
+    assert "## Cell pacing and visual gates" in seen_prompts[0]
+    assert "[budget: step 2/10 (8 left), cell 1/100]" in seen_texts[0]
+    assert "low budget: consolidate free-space transit and reserve >=25 steps" in seen_texts[0]
+
+    stepwise_prompt = ""
+
+    class StepwiseCapture:
+        def complete(self, messages, *, timeout_s):
+            nonlocal stepwise_prompt
+            if len(messages) == 1:
+                stepwise_prompt = messages[0].text
+                return '```python\nprint(robo.set_gripper("left", -1))\n```'
+            seen_texts.append(messages[-1].text)
+            return '{"finish":"Done."}'
+
+    sw_res = EpisodeEngine(
+        AgentConfig(runtime="openai", spine_policy="none", stepwise=True, images="none"),
+        StepwiseCapture(),
+    ).run(NativeBackend(LimitedStation(limit=10)))
+    assert sw_res.reason == "finished"
+    assert "## Cell pacing and visual gates" not in stepwise_prompt
+    assert "into one cell" not in stepwise_prompt
+    assert "prioritize essential actions and reserve >=25 steps for home()" in seen_texts[1]

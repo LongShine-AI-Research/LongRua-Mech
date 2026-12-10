@@ -3,8 +3,13 @@ policy_name: LongMech
 protocol: ws
 host: 127.0.0.1
 port: 8000
+bench_name: null
+task_name: null
+ckpt_name: null
 action_type: joint
 env_cfg_type: arx_x5
+seed: null
+gpu_id: null
 eval_batch: false
 agent:
   model: gpt-6.2-sol
@@ -13,7 +18,7 @@ agent:
   builtin_spine: true
   spine_policy: preconditioned
   enable_servo_tools: true
-  host_guards: true
+  host_guards: false
   enable_refinement: true
 freeze:
   profile_role: ablation

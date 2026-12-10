@@ -15,7 +15,8 @@ calibration, and observed action effects. Act through the listed robot API. Vari
 persist between cells in this episode. Use tool errors and uncertain estimates to choose
 what to observe or recover next. The evaluator independently determines the outcome.
 Print intermediate results you need. Use `robo.show(camera)` or `display(image)` to
-request RGB feedback. You can use basic Python and selected functions from `math` and `numpy`.
+request RGB feedback. Standard `math` and core `numpy` array/linalg helpers are
+prebound as `math` and `np` (submodules such as `np.random` are unavailable).
 """
 
 CODEX_INTERFACE = """Call the `python(code)` MCP tool to execute each cell and inspect its result.
@@ -59,6 +60,26 @@ a hand-written sequence for that first transfer.
 - The routine reserves steps for its phases and limits retries by the available budget.
   Decide when to change strategy or stop. Treat `State.truncated` as the end of the
   action port and report what you observed.
+"""
+
+HOST_GUARD_DIRECTIVE = """## Host release guard
+
+Before opening directly with `set_gripper(arm, robo.OPEN)` while carrying an object,
+call `robo.prepare_release(arm, object_prompt, support_prompt, floor_prompt=None, mode="auto")`
+using visual part descriptions (`mode` supports `"planar"`, `"container"`, `"hanging"`,
+and `"seated_insertion"`).
+"""
+
+CELL_PACING_DIRECTIVE = """## Cell pacing and visual gates
+
+- Combine free-space transit and pre-grasp positioning, or repeated transfers
+  whose geometry is already verified, into one cell with in-code checks on
+  `reached` and `steps_used`. Do not skip close wrist/head visual verification
+  before closing the fingers on tight, tilted, or deformable targets, after
+  lifting to confirm grasp, or after release to confirm settlement.
+- When remaining native actions fall below `max(50, 18% of step_limit)`,
+  consolidate free-space transit, release, and `robo.home(...)` so at least 25
+  actions remain for homing.
 """
 
 PRECONDITIONED_SPINE_DIRECTIVE = """## What to do first
@@ -145,6 +166,16 @@ def build_prompt(
             if runtime == "codex" else TEXT_INTERFACE.strip()
         ),
         manual.strip(),
+        *(
+            (CELL_PACING_DIRECTIVE.strip(),)
+            if not stepwise
+            else ()
+        ),
+        *(
+            (HOST_GUARD_DIRECTIVE.strip(),)
+            if "prepare_release" in members
+            else ()
+        ),
         "## Live robot API\n" + render_api(robot, members),
     ]
     if stepwise:

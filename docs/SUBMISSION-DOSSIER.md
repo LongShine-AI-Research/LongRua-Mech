@@ -90,13 +90,13 @@ All deployment profiles under `integrations/xpolicylab/LongMech/` execute the ex
 
 | Profile File | Role | Model & Effort | `spine_policy` | `builtin_spine` | `host_guards` | `enable_servo_tools` | `enable_refinement` | Purpose |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `deploy.yml` | **Official Submission** | `gpt-6.2-sol` / `xhigh` | `preconditioned` | `true` | `true` | `true` | `true` | Full frozen LongRua-Mech submission (preconditioned spine directive, host-enforced geometry-typed guards, native-action-rate contact servo [25 Hz in RoboDojo sim], live multi-view wrist refinement). |
-| `deploy.none.yml` | Ablation | `gpt-6.2-sol` / `xhigh` | `none` | `false` | `true` | `true` | `true` | No-spine ablation (Exp-2 `No-Spine` arm; spine disabled, host & refinement held fixed). |
-| `deploy.strict.yml` | Ablation | `gpt-6.2-sol` / `xhigh` | `strict` | `true` | `true` | `true` | `true` | Mandatory-spine ablation (Exp-2 `Mandatory Spine` arm; tests geometry bifurcation vs `preconditioned`). |
+| `deploy.yml` | **Official Submission** | `gpt-6.2-sol` / `xhigh` | `preconditioned` | `true` | `false` | `true` | `true` | Full frozen `freeze08` LongRua-Mech submission (preconditioned spine directive, host custody & budget accounting, native-action-rate contact servo [25 Hz in RoboDojo sim], live multi-view wrist refinement; opt-in binding `PlacementGuard` via `host_guards: true` or `LONGMECH_RELEASE_GUARD=1`, evaluated in Exp-3 `guards-only`). |
+| `deploy.none.yml` | Ablation | `gpt-6.2-sol` / `xhigh` | `none` | `false` | `false` | `true` | `true` | No-spine ablation (Exp-2 `No-Spine` arm; spine disabled, host & refinement held fixed). |
+| `deploy.strict.yml` | Ablation | `gpt-6.2-sol` / `xhigh` | `strict` | `true` | `false` | `true` | `true` | Mandatory-spine ablation (Exp-2 `Mandatory Spine` arm; tests geometry bifurcation vs `preconditioned`). |
 | `deploy.advisory.yml` | Ablation | `gpt-6.2-sol` / `xhigh` | `preconditioned` | `true` | `false` | `true` | `false` | Advisory-only guard ablation (`LONGMECH_ADVISORY_GUARDS="1"` in `pinned_env` vs `guards-only`, both with `enable_refinement: false`). |
 | `deploy.clean.yml` | Compat alias | `gpt-6.2-sol` / `xhigh` | `none` | `false` | `false` | `false` | `false` | Legacy no-spine parity alias (`builtin_spine: false`). |
-| `deploy.high.yml` | Ablation | `gpt-6.2-sol` / `high` | `preconditioned` | `true` | `true` | `true` | `true` | `reasoning_effort: high` compute-amortization arm (Exp-4 Pareto point). |
-| `deploy.v2.yml` | Compat alias | `gpt-6.2-sol` / `xhigh` | `preconditioned` | `true` | `true` | `true` | `true` | Pre-freeze v2 alias mirroring `deploy.yml`. |
+| `deploy.high.yml` | Ablation | `gpt-6.2-sol` / `high` | `preconditioned` | `true` | `false` | `true` | `true` | `reasoning_effort: high` compute-amortization & wrist-refinement arm (Exp-2/3/4 shared point). |
+| `deploy.v2.yml` | Compat alias | `gpt-6.2-sol` / `xhigh` | `preconditioned` | `true` | `false` | `true` | `true` | Pre-freeze v2 alias mirroring `deploy.yml`. |
 
 ### 5.2 Deterministic Runtime Environment Contract
 
@@ -168,7 +168,7 @@ Reviewers auditing the XPolicyLab PR (`integrations/xpolicylab/LongMech/`) can v
 - [ ] **Zero Task/Object Branching & Zero Evaluator Leakage**: Run `python tools/check_boundary.py` and confirm exit code `0` (`Agent Track boundary OK`) with zero task identifiers, zero `_SCHEDULING` selectors, zero `_OUTCOME_HOOKS`, zero evaluator imports, and zero prohibited tolerance phrases across `src/` and `integrations/`.
 - [ ] **Egress & Termination Noninterference**: Confirm `deploy.py` exclusively calls `TASK_ENV.is_episode_end()` and `TASK_ENV.take_action(joint_action(...))`, and `close_episode` carries zero payload (no evaluator success/score feedback crosses to the policy server).
 - [ ] **Episode Isolation & Cold Start**: Confirm `Model.reset()` reconstructs `ActionBridge`, backend, robot, custody ledger, and query/height caches from scratch, and `CodexRuntime` isolates every episode in a fresh temporary `CODEX_HOME` with memory/snapshot/shell/web tools disabled.
-- [ ] **Non-Overridable Host Custody & Guards**: Confirm `deploy.yml` pins `host_guards: true` and `EpisodeEngine` binds `PlacementGuard` and `HostCustodyLedger` outside sandboxed Python cell reach.
+- [ ] **Non-Overridable Host Custody & Guards**: Confirm `EpisodeEngine` binds `HostCustodyLedger` outside sandboxed Python cell reach and binds `PlacementGuard` non-overridably whenever enabled via `host_guards: true` or `LONGMECH_RELEASE_GUARD=1` (with `freeze08` `deploy.yml` pinning `host_guards: false` by default).
 - [ ] **Frozen Asset & Model Pinning**: Run `python -m longmech.runtime.freeze --deploy integrations/xpolicylab/LongMech/deploy.yml --require-locked --verify-checkpoint` on the evaluation host and confirm `api_model_id`, `model_snapshot`, `reasoning_effort`, `sam3_checkpoint_sha256`, and `required_env` all pass.
 - [ ] **First-Principles Parameter Provenance**: Cross-check all numerical thresholds in `src/longmech/{evidence,mechanisms,runtime,protocol/robodojo}/` against `docs/PARAMETER-PROVENANCE.md` to verify published robot-spec / physics derivation and zero task-specific tuning.
 - [ ] **Debug Smoke Verification**: Confirm encoded debug WebSocket smoke check (`EVAL_ENV_TYPE=debug DEBUG_OBS_ENCODED=1 bash eval.sh ...`) passes cleanly without GPU or external API calls.

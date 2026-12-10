@@ -98,12 +98,8 @@ The official Detail Description governs the requested scene and terminal state.
   lateral transport. During transport use `gripper=robo.CLOSE`. After a miss,
   change the contact pose or heading and verify again before carrying.
 - Lower until the held object's bottom is at the measured support. Account for
-  the grasp offset and check actual clearance before opening. Before opening
-  directly with `set_gripper(arm, robo.OPEN)` under host guards, call
-  `robo.prepare_release(arm, object_prompt, support_prompt, floor_prompt=None, mode="auto")`
-  using visual part descriptions (`mode` supports `"planar"`, `"container"`,
-  `"hanging"`, and `"seated_insertion"`). Withdraw vertically and inspect
-  where the object settles with the fingers clear.
+  the grasp offset and check actual clearance before opening. Withdraw
+  vertically and inspect where the object settles with the fingers clear.
 
 ## RGB geometry
 
@@ -137,6 +133,14 @@ The official Detail Description governs the requested scene and terminal state.
   point along that pixel's ray. Inspect its reported surface and geometry.
   `robo.image(camera)` returns an RGB array. Refresh sightings after motion
   or contact before using them for precision actions.
+
+## Action budget and grasp recovery
+
+- If closing on a thin or compact part yields `holding=False` or slips twice at
+  a similar pose, do not repeat the same pinch; inspect from a close wrist
+  view, re-check support height, or change jaw heading, pitch, or arm.
+- Reserve at least 25 native actions before `step_limit` so `robo.home(...)`
+  completes before `truncated` closes the action port.
 
 ## Verify and recover
 

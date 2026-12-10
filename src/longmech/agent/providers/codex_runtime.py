@@ -12,10 +12,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
+from typing import Any
 
 from ..config import AgentConfig
 from .codex_usage import capture_usage
 from .mcp_server import CellTool, FinishTool, serve_mcp
+from .provider_wire import frame_for_wire
 
 _CHILD_ENV = (
     "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "TMPDIR", "TZ",
@@ -37,6 +39,9 @@ def codex_argv(config: AgentConfig, *, executable: str = "codex", mcp_url: str |
         "--disable", "multi_agent_v2", "--disable", "memories",
         "--disable", "external_agent_memory_import",
     ]
+    compact_limit = os.environ.get("CODEX_AUTO_COMPACT_TOKEN_LIMIT", "").strip()
+    if compact_limit:
+        argv += ["-c", f"model_auto_compact_token_limit={int(compact_limit)}"]
     if mcp_url:
         argv += [
             "-c", f"mcp_servers.longmech.url={json.dumps(mcp_url)}",
@@ -95,10 +100,23 @@ def _terminate(process: subprocess.Popen) -> None:
         process.wait()
 
 
+def _ensure_trailing_newline(path: Path) -> None:
+    with suppress(OSError):
+        if path.is_file() and path.stat().st_size > 0:
+            with path.open("rb+") as handle:
+                handle.seek(-1, os.SEEK_END)
+                if handle.read(1) != b"\n":
+                    handle.write(b"\n")
+
+
 class CodexRuntime:
     def __init__(self, config: AgentConfig, *, executable: str = "codex") -> None:
         self.config = config
         self.executable = executable
+        self._resume_prompt: bytes | None = None
+        self._append_logs: bool = False
+        self._events_offset: int = 0
+        self._usage_accumulator: dict[str, Any] | None = None
 
     def run(
         self, directory: Path, images: tuple[bytes, ...], *, execute_cell: CellTool,
@@ -116,13 +134,31 @@ class CodexRuntime:
             env = _environment(home, api_key_env=api_key_env, gateway=bool(base_url))
             paths = []
             for index, image in enumerate(images):
-                path = workdir / f"camera-{index + 1}.png"
-                path.write_bytes(image)
+                payload, fmt = frame_for_wire(image)
+                ext = "jpg" if fmt == "jpeg" else "png"
+                path = workdir / f"camera-{index + 1}.{ext}"
+                path.write_bytes(payload)
                 paths.append(path)
+            prompt_path = directory / "prompt.txt"
+            if self._resume_prompt is not None:
+                prompt_path = workdir / "resume_prompt.txt"
+                prompt_path.write_bytes(self._resume_prompt)
+            events_path = directory / "codex_events.jsonl"
+            stderr_path = directory / "codex_stderr.txt"
+            if self._append_logs:
+                _ensure_trailing_newline(events_path)
+                _ensure_trailing_newline(stderr_path)
+            if self._append_logs and self._events_offset > 0:
+                events_offset = self._events_offset
+            elif self._append_logs and events_path.is_file():
+                events_offset = events_path.stat().st_size
+            else:
+                events_offset = 0
+            log_mode = "ab" if self._append_logs else "wb"
             with (
-                (directory / "prompt.txt").open("rb") as prompt,
-                (directory / "codex_events.jsonl").open("wb") as events,
-                (directory / "codex_stderr.txt").open("wb") as stderr,
+                prompt_path.open("rb") as prompt,
+                events_path.open(log_mode) as events,
+                stderr_path.open(log_mode) as stderr,
                 serve_mcp(execute_cell, finish_episode) as mcp_url,
             ):
                 argv = codex_argv(
@@ -142,13 +178,19 @@ class CodexRuntime:
                         with suppress(subprocess.TimeoutExpired):
                             process.wait(timeout=0.1)
                 finally:
-                    # Wake any cell blocked waiting for the evaluator before MCP shutdown.
-                    try:
-                        cancel()
-                    finally:
-                        if process.poll() is None:
+                    if process.poll() is None:
+                        # Wake any cell blocked waiting for the evaluator before terminating.
+                        try:
+                            cancel()
+                        finally:
                             _terminate(process)
-                        else:
-                            reason = None
-            capture_usage(directory, home, exited_cleanly=process.returncode == 0 and not reason)
+                    else:
+                        reason = None
+            capture_usage(
+                directory,
+                home,
+                exited_cleanly=process.returncode == 0 and not reason,
+                events_offset=events_offset,
+                accumulator=self._usage_accumulator,
+            )
             return CodexExit(process.returncode, reason)

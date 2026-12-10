@@ -21,3 +21,4 @@ trap cleanup EXIT
 bash "$xpl_root/utils/wait_for_policy_server.sh" "$host" "$port" "$server_pid" "$policy_name" 1200
 bash "$script_dir/setup_eval_env_client.sh" "${@:1:6}" "$8" "${10}" \
     "ckpt_name=$3,action_type=joint" "$port" "$host"
+echo "[MAIN] eval finished"

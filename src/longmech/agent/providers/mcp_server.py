@@ -11,6 +11,8 @@ from threading import Thread
 from time import monotonic, sleep
 from typing import Any, Literal
 
+from .provider_wire import frame_for_wire
+
 CellTool = Callable[[str], tuple[str, tuple[bytes, ...]]]
 FinishTool = Callable[[str, str], str]
 
@@ -37,8 +39,9 @@ def make_mcp_server(execute_cell: CellTool, finish_episode: FinishTool, *,
     async def python(code: str):
         """Run a Python cell. Variables persist and requested RGB frames are returned."""
         text, images = await serialized(execute_cell, code)
+        encoded = (frame_for_wire(image) for image in images)
         return [TextContent(type="text", text=text),
-                *(Image(data=image, format="png") for image in images)]
+                *(Image(data=payload, format=fmt) for payload, fmt in encoded)]
 
     @server.tool(annotations=annotations)
     async def finish(status: Literal["success", "failure", "stuck"], summary: str):

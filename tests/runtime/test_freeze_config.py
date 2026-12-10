@@ -128,7 +128,7 @@ def test_submission_and_ablation_profile_flags():
         "builtin_spine": True,
         "spine_policy": "preconditioned",
         "enable_servo_tools": True,
-        "host_guards": True,
+        "host_guards": False,
         "enable_refinement": True,
     }
     assert load_agent("deploy.none.yml") == {
@@ -138,7 +138,7 @@ def test_submission_and_ablation_profile_flags():
         "builtin_spine": False,
         "spine_policy": "none",
         "enable_servo_tools": True,
-        "host_guards": True,
+        "host_guards": False,
         "enable_refinement": True,
     }
     assert load_agent("deploy.strict.yml") == {
@@ -148,7 +148,7 @@ def test_submission_and_ablation_profile_flags():
         "builtin_spine": True,
         "spine_policy": "strict",
         "enable_servo_tools": True,
-        "host_guards": True,
+        "host_guards": False,
         "enable_refinement": True,
     }
     assert load_agent("deploy.advisory.yml") == {
@@ -273,7 +273,7 @@ def test_adapter_uses_resolved_snapshot_and_checks_serving_weights(monkeypatch, 
     )
     assert module.Model(raw)._config.model == snapshot
     with pytest.raises(FreezeVerificationError, match="agent overrides"):
-        module.Model({**raw, "host_guards": False})
+        module.Model({**raw, "host_guards": True})
     monkeypatch.setenv("LONGMECH_PICTURES_BEHIND", "1")
     with pytest.raises(FreezeVerificationError, match="frozen environment mismatch"):
         module.Model(raw)

@@ -427,3 +427,48 @@ def test_rgb_only_hand_eye_refinement_without_camera_matrices():
     err_mm = float(np.linalg.norm(np.asarray(res.xyz) - true_xyz)) * 1000.0
     assert err_mm < 1.5
 
+
+def test_axial_projection_runs_in_shadow_mode_without_mutating_target():
+    rng = np.random.default_rng(123)
+    hole_xyz = np.array([0.26, -0.10, 0.770])
+    # Gripper holds a 9.5 cm part vertically above the aperture; caller passes coarse TCP pose.
+    tcp_target = np.eye(4)
+    tcp_target[:3, :3] = kin.orientation(90.0, 0.0, 0.0)
+    tcp_target[:3, 3] = hole_xyz + np.array([0.0, 0.0, 0.095])
+    sol = kin.solve("right", tcp_target, [0.0] * 6, offset=kin.TCP_OFFSET)
+    assert sol.ok
+    q_right = list(sol.q)
+    live_tcp = kin.tcp(kin.fk("right", q_right))
+    coarse = live_tcp + np.array([0.008, -0.006, 0.0])
+
+    # Render an oblique cam_head + cam_left_wrist pair looking at the aperture below the gripper.
+    k1, p1, v1 = _make_camera((0.02, -0.22, 0.96), tuple(hole_xyz), 220.0)
+    k2, p2, v2 = _make_camera((0.18, -0.36, 1.02), tuple(hole_xyz), 220.0)
+    rgb1, _ = _render_plane_feature(v1, hole_xyz, pattern="aperture", noise_std=0.005, rng=rng)
+    rgb2, _ = _render_plane_feature(v2, hole_xyz, pattern="aperture", noise_std=0.005, rng=rng)
+    obs = {
+        "vision": {
+            "cam_left_wrist": {
+                "color": rgb1, "intrinsic_matrix": k1.tolist(), "extrinsic_matrix": p1.tolist(),
+            },
+            "cam_head": {
+                "color": rgb2, "intrinsic_matrix": k2.tolist(), "extrinsic_matrix": p2.tolist(),
+            },
+        },
+        "state": {
+            "left_arm_joint_state": [0.0] * 6,
+            "right_arm_joint_state": q_right,
+            "left_ee_joint_state": [1.0],
+            "right_ee_joint_state": [0.2],
+        },
+    }
+    res = refine_target_from_observation(obs, coarse, (0.0, 0.0, -1.0), tol_m=0.003)
+    assert res.xyz is None
+    assert res.status != "refined"
+    shadow = res.telemetry().get("axial_shadow")
+    assert isinstance(shadow, dict)
+    assert shadow["probe_offset_m"] == pytest.approx(0.095, abs=0.005)
+    cand_xyz = np.asarray(shadow["candidate_xyz"], dtype=np.float64)
+    assert cand_xyz[2] == pytest.approx(float(coarse[2]), abs=1e-4)
+    assert float(np.hypot(cand_xyz[0] - hole_xyz[0], cand_xyz[1] - hole_xyz[1])) * 1000.0 < 2.0
+

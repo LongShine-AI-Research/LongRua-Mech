@@ -36,6 +36,7 @@ from longmech.runtime.freeze import DECLARED_MODELS, estimate_episode_cost_usd
 REPORT_SCHEMA = "longmech-paper-results/v1"
 ARCHITECTURE = ("vanilla", "pyrua-lean", "no-spine", "mandatory-spine", "high")
 SAFETY = ("advisory", "guards-only", "high")
+SAFETY_PAIRS = (("advisory", "guards-only"), ("advisory", "high"))
 EFFORTS = ("medium", "high", "xhigh")
 USAGE_FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens")
 
@@ -500,6 +501,7 @@ def _cost(rows, billing: dict, provider_usage: dict, *, model: str = "gpt-6.2-so
 
 def _subset_experiment(
     conditions: dict, arms: tuple[str, ...], allowed_ledgers: set[str], *, statistics=None,
+    pairs: tuple[tuple[str, str], ...] | None = None,
 ) -> dict:
     sliced = {
         arm: {
@@ -513,20 +515,24 @@ def _subset_experiment(
         for arm in arms
         if arm in conditions
     }
-    return _experiment(sliced, arms, statistics=statistics)
+    return _experiment(sliced, arms, statistics=statistics, pairs=pairs)
 
 
-def _experiment(conditions: dict, arms: tuple[str, ...], *, statistics=None) -> dict:
+def _experiment(
+    conditions: dict, arms: tuple[str, ...], *, statistics=None,
+    pairs: tuple[tuple[str, str], ...] | None = None,
+) -> dict:
     missing = [arm for arm in arms if arm not in conditions]
     report = {"missing_arms": missing, "arms": {}}
     for arm in arms:
         if arm in conditions:
             rows = list(conditions[arm]["episodes"].values())
             report["arms"][arm] = _score(rows) | (statistics(rows) if statistics else {})
+    pair_list = pairs if pairs is not None else tuple(zip(arms[:-1], arms[1:], strict=True))
     report["paired"] = [
         {"reference": before, "candidate": after,
          **paired_delta(conditions[before]["episodes"], conditions[after]["episodes"])}
-        for before, after in zip(arms[:-1], arms[1:], strict=True)
+        for before, after in pair_list
         if before in conditions and after in conditions
     ]
     return report
@@ -593,10 +599,10 @@ def summarize(
             )
             for stratum, tasks in EXP2_GEOMETRY_STRATA.items()
         }
-        exp3_report = _experiment(arms, SAFETY, statistics=_safety)
+        exp3_report = _experiment(arms, SAFETY, statistics=_safety, pairs=SAFETY_PAIRS)
         exp3_report["precision_stratum"] = _subset_experiment(
             arms, SAFETY, set(stratum_ledgers(manifest, EXP3_CONTACT_PRECISION_TASKS)),
-            statistics=_safety,
+            statistics=_safety, pairs=SAFETY_PAIRS,
         )
         models[model] = {
             "snapshot": snapshots[model],

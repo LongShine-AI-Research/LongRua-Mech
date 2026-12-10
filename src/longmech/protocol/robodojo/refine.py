@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
@@ -66,6 +66,10 @@ MAX_KEYPOINTS_PER_VIEW = 12
 NMS_RADIUS_PX = 3
 #: Minimum normalized luminance std-dev for a non-flat tangent patch.
 MIN_PATCH_STD = 0.015
+#: Proximity within which a target matches a live arm grasp point (hand-held tool/object root).
+TCP_OCCLUSION_PROXIMITY_M = 0.045
+#: Axial probe offsets along motion direction when the coarse root is gripper-occluded.
+AXIAL_PROBE_OFFSETS_M: tuple[float, ...] = (0.035, 0.065, 0.095, 0.125, 0.155)
 
 
 @dataclass(frozen=True)
@@ -487,37 +491,27 @@ def _reproj_error_px(
     return max(errs) if errs else math.inf
 
 
-def refine_target_from_observation(
+def _near_live_tcp(state: Any, point_xyz: np.ndarray) -> bool:
+    if not isinstance(state, Mapping):
+        return False
+    for arm in ("left", "right"):
+        q = state.get(f"{arm}_arm_joint_state")
+        if isinstance(q, (list, tuple, np.ndarray)) and len(q) >= 6:
+            try:
+                tcp = kin.tcp(kin.fk(arm, [float(v) for v in q[:6]]))
+                if float(np.linalg.norm(tcp - point_xyz)) <= TCP_OCCLUSION_PROXIMITY_M:
+                    return True
+            except Exception:
+                continue
+    return False
+
+
+def _refine_at_center(
     obs: Mapping[str, Any],
-    target_xyz: Any,
-    axis: Any,
-    tol_m: float,
+    coarse: np.ndarray,
+    direction: np.ndarray,
+    roi_radius_m: float,
 ) -> RefinementResult:
-    """Estimate a refined 3D local feature target from whitelisted multi-view observations.
-
-    Always returns a :class:`RefinementResult`; falls back with ``xyz=None`` and
-    diagnostic telemetry whenever view overlap, contrast, geometry, or cross-view
-    agreement is insufficient. Never mutates state or takes native actions.
-    """
-
-    try:
-        coarse = np.asarray([float(v) for v in target_xyz], dtype=np.float64)
-        direction = contact_geo.unit(axis)
-        tol = float(tol_m)
-    except Exception:
-        return RefinementResult(
-            xyz=None,
-            status="fallback_no_observation",
-            reason="invalid coarse target or axis input",
-        )
-    if coarse.shape != (3,) or not np.isfinite(coarse).all() or not math.isfinite(tol):
-        return RefinementResult(
-            xyz=None,
-            status="fallback_no_observation",
-            reason="non-finite coarse target or tolerance",
-        )
-
-    roi_radius_m = min(MAX_ROI_M, max(MIN_ROI_M, 2.5 * max(tol, 0.0)))
     frames, considered = _extract_view_frames(obs, coarse)
     if len(frames) < MIN_VIEWS:
         return RefinementResult(
@@ -758,6 +752,78 @@ def refine_target_from_observation(
         delta_mm=delta_mm,
         reason="multi-view local feature triangulation converged",
     )
+
+
+def refine_target_from_observation(
+    obs: Mapping[str, Any],
+    target_xyz: Any,
+    axis: Any,
+    tol_m: float,
+) -> RefinementResult:
+    """Estimate a refined 3D local feature target from whitelisted multi-view observations.
+
+    Always returns a :class:`RefinementResult`; falls back with ``xyz=None`` and
+    diagnostic telemetry whenever view overlap, contrast, geometry, or cross-view
+    agreement is insufficient. Never mutates state or takes native actions.
+    """
+
+    try:
+        coarse = np.asarray([float(v) for v in target_xyz], dtype=np.float64)
+        direction = contact_geo.unit(axis)
+        tol = float(tol_m)
+    except Exception:
+        return RefinementResult(
+            xyz=None,
+            status="fallback_no_observation",
+            reason="invalid coarse target or axis input",
+        )
+    if coarse.shape != (3,) or not np.isfinite(coarse).all() or not math.isfinite(tol):
+        return RefinementResult(
+            xyz=None,
+            status="fallback_no_observation",
+            reason="non-finite coarse target or tolerance",
+        )
+
+    roi_radius_m = min(MAX_ROI_M, max(MIN_ROI_M, 2.5 * max(tol, 0.0)))
+    res0 = _refine_at_center(obs, coarse, direction, roi_radius_m)
+    if res0.status == "refined" and res0.xyz is not None:
+        return res0
+
+    state = obs.get("state") if isinstance(obs, Mapping) else None
+    if not (_near_live_tcp(state, coarse) or "occluded" in res0.reason):
+        return res0
+
+    best_pick: (
+        tuple[tuple[float, int, float], RefinementResult, np.ndarray, float, float] | None
+    ) = None
+    for offset_m in AXIAL_PROBE_OFFSETS_M:
+        probe_xyz = coarse + offset_m * direction
+        if float(probe_xyz[2]) < kin.TABLE_Z - 0.005:
+            continue
+        cand = _refine_at_center(obs, probe_xyz, direction, roi_radius_m)
+        if cand.status != "refined" or cand.xyz is None:
+            continue
+        diff = np.asarray(cand.xyz, dtype=np.float64) - coarse
+        delta_perp = diff - float(diff @ direction) * direction
+        lateral_m = float(np.linalg.norm(delta_perp))
+        if lateral_m > roi_radius_m:
+            continue
+        key = (cand.confidence, cand.views_used, -(cand.reproj_error_px or 0.0))
+        if best_pick is None or key > best_pick[0]:
+            best_pick = (key, cand, delta_perp, lateral_m, offset_m)
+
+    if best_pick is None:
+        return res0
+    _key, cand, delta_perp, lateral_m, best_offset_m = best_pick
+    shadow = {
+        "probe_offset_m": round(float(best_offset_m), 4),
+        "candidate_delta_mm": round(float(lateral_m) * 1000.0, 3),
+        "candidate_xyz": [round(float(v), 5) for v in (coarse + delta_perp)],
+        "confidence": round(float(cand.confidence), 4),
+        "views_used": int(cand.views_used),
+        "cameras_used": list(cand.cameras_used),
+    }
+    return replace(res0, axial_shadow=shadow)
 
 
 class MultiViewLocalRefiner:

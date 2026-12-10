@@ -24,7 +24,7 @@ Existing Code-as-Policy / RUA 1.0 agents delegate both high-level program orches
 - **Symmetrical Dual-Ingress Allowlist (§2, §6)**: Both evaluator egress (`integrations/xpolicylab/LongMech/deploy.py` via `policy_observation`) and policy ingress (`ComplianceGate`) enforce the recursive `ObservationEnvelope` allowlist. Depth images, ground-truth poses, privileged simulator states, `task_name`, `eval_seed`, and `layout` metadata are stripped before entering the policy server.
 - **Prompt & Termination Noninterference (§1, §6)**: The static prompt prefix before `## Detail Description` is byte-identical across all tasks. The evaluator exclusively drives `TASK_ENV.is_episode_end()` and `TASK_ENV.take_action(...)`, and `close_episode` carries no payload.
 - **Episode Isolation & Zero Rollout Feedback (§3, §4)**: Zero RL, zero rollout-feedback tuning, and zero task/seed/layout branching. Every episode cold-starts from the same frozen state, reconstructing runtime objects and running Codex in an isolated temporary `CODEX_HOME` with memory, shell, web, and user configs disabled.
-- **Benchmark Scope & Frozen Artifact (§7)**: Scoped to the **46 scored RoboDojo Agent Track ledgers / 1,700 episodes** across Generalization, Precision, Long-Horizon, and Memory (Open excluded). Uses the single frozen profile (`deploy.yml`: `gpt-6.2-sol`, `reasoning_effort: xhigh`, frozen open-weights `facebook/sam3:sam3.pt` SHA-256 pinned).
+- **Benchmark Scope & Frozen Artifact (§7)**: Scoped to the **46 scored RoboDojo Agent Track ledgers / 1,700 episodes** across Generalization, Precision, Long-Horizon, and Memory (Open excluded). Uses the single frozen profile (`deploy.yml`: `gpt-6.2-sol`, `reasoning_effort: xhigh`, `host_guards: false` default in `freeze08` with opt-in binding `PlacementGuard` via `host_guards: true` / `LONGMECH_RELEASE_GUARD=1`, frozen open-weights `facebook/sam3:sam3.pt` SHA-256 pinned).
 
 ---
 
@@ -98,11 +98,11 @@ PYTHONPATH=src python -m pytest -q
 
 | Profile | Role | Spine Policy | Host Guards | Contact Servo | Refinement | Reasoning Effort |
 | --- | --- | --- | --- | --- | --- | --- |
-| `deploy.yml` | **Official Frozen Submission** | `preconditioned` | `true` | `true` | `true` | `xhigh` |
-| `deploy.none.yml` | No-Spine Ablation | `none` (`builtin_spine: false`) | `true` | `true` | `true` | `xhigh` |
-| `deploy.strict.yml` | Mandatory-Spine Ablation | `strict` | `true` | `true` | `true` | `xhigh` |
+| `deploy.yml` | **Official Frozen Submission** | `preconditioned` | `false` (opt-in `true` / `LONGMECH_RELEASE_GUARD=1`) | `true` | `true` | `xhigh` |
+| `deploy.none.yml` | No-Spine Ablation | `none` (`builtin_spine: false`) | `false` | `true` | `true` | `xhigh` |
+| `deploy.strict.yml` | Mandatory-Spine Ablation | `strict` | `false` | `true` | `true` | `xhigh` |
 | `deploy.advisory.yml` | Advisory-Guard Ablation | `preconditioned` | `false` (`LONGMECH_ADVISORY_GUARDS=1`) | `true` | `false` | `xhigh` |
-| `deploy.high.yml` | Effort Ablation | `preconditioned` | `true` | `true` | `true` | `high` |
+| `deploy.high.yml` | Effort / Refinement Ablation | `preconditioned` | `false` | `true` | `true` | `high` |
 
 ---
 
@@ -116,3 +116,14 @@ PYTHONPATH=src python -m pytest -q
 - **License & Notices**: [`LICENSE`](LICENSE) · [`NOTICE`](NOTICE)
 
 Developed and maintained by **[LongShine AI Research](https://github.com/LongShine-AI-Research)** under the Apache License 2.0. Low-level ARX-X5 kinematics, projection, and SAM 3 wrapper utilities adapted from Apache-2.0 open-source robotics utilities carry explicit module-level attribution in [`PROVENANCE.md`](PROVENANCE.md).
+
+---
+
+## Authors & Maintainers
+
+- **Dongping Liu** ([@dpdp5592](https://github.com/dpdp5592)) — Lead Author & Primary Maintainer
+- **Wei Xiong**, **Chao Hua**, **Fei Huang** (Corresponding Author) — LongShine AI Research
+
+## Acknowledgments
+
+Architecture design, physical contract specification, experimental evaluation, and final verification are owned by the human authors. We thank AI engineering assistants (including Antigravity, Codex, and DeepSeek) for assistance with code auditing, regression test authoring, and refactoring.

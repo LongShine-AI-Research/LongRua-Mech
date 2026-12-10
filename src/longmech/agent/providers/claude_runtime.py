@@ -7,7 +7,7 @@ import os
 from collections.abc import Callable
 
 from ..config import AgentConfig
-from .provider_wire import Message, ProviderError, post_json
+from .provider_wire import Message, ProviderError, frame_for_wire, post_json
 
 
 def claude_payload(config: AgentConfig, messages: tuple[Message, ...]) -> dict:
@@ -15,9 +15,10 @@ def claude_payload(config: AgentConfig, messages: tuple[Message, ...]) -> dict:
     for message in messages:
         content = [{"type": "text", "text": message.text}]
         for image in message.images:
+            payload, fmt = frame_for_wire(image)
             content.append({"type": "image", "source": {
-                "type": "base64", "media_type": "image/png",
-                "data": base64.b64encode(image).decode("ascii"),
+                "type": "base64", "media_type": f"image/{fmt}",
+                "data": base64.b64encode(payload).decode("ascii"),
             }})
         history.append({"role": message.role, "content": content})
     return {

@@ -13,6 +13,48 @@ class ProviderError(RuntimeError):
     """An inference request or response was unusable."""
 
 
+IMAGE_JPEG_QUALITY: int | None = 85
+
+
+def _sniff_format(data: bytes) -> str:
+    if data[:3] == b"\xff\xd8\xff":
+        return "jpeg"
+    return "png"
+
+
+def frame_for_wire(data: bytes) -> tuple[bytes, str]:
+    """Re-encode lossless RGB frames as JPEG q85 for outbound VLM transport.
+
+    Host perception and non-RGB masks remain lossless; invalid or non-RGB inputs
+    fall back to their original bytes and format so a turn never fails on encoding.
+    """
+    fmt = _sniff_format(data)
+    if fmt == "jpeg" or IMAGE_JPEG_QUALITY is None:
+        return data, fmt
+    try:
+        import io
+
+        from PIL import Image
+
+        with Image.open(io.BytesIO(data)) as image:
+            if image.mode != "RGB":
+                return data, fmt
+            for options in (
+                {"quality": IMAGE_JPEG_QUALITY, "subsampling": 0},
+                {"quality": IMAGE_JPEG_QUALITY, "optimize": True},
+                {"quality": IMAGE_JPEG_QUALITY},
+            ):
+                buffer = io.BytesIO()
+                try:
+                    image.save(buffer, format="JPEG", **options)
+                except Exception:
+                    continue
+                return buffer.getvalue(), "jpeg"
+            return data, fmt
+    except Exception:
+        return data, fmt
+
+
 @dataclass(frozen=True, slots=True)
 class Message:
     role: Literal["user", "assistant"]
