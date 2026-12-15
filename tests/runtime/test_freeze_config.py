@@ -122,8 +122,8 @@ def test_submission_and_ablation_profile_flags():
         return yaml.safe_load((ADAPTER_DIR / filename).read_text(encoding="utf-8"))["agent"]
 
     assert load_agent("deploy.yml") == {
-        "model": "gpt-6.2-sol",
-        "reasoning_effort": "xhigh",
+        "model": "gpt-6.3-astra",
+        "reasoning_effort": "high",
         "runtime": "codex",
         "builtin_spine": True,
         "spine_policy": "preconditioned",
@@ -183,7 +183,7 @@ def test_require_locked_and_checkpoint_file_verification(tmp_path):
             require_locked=True,
             env={
                 "OPENAI_API_KEY": "sk-test",
-                "LONGMECH_MODEL_SNAPSHOT": "gpt-6.2-sol-2026-12-01",
+                "LONGMECH_MODEL_SNAPSHOT": "gpt-6.3-astra-2026-12-15",
                 "LONGMECH_RESULT_DIR": str(tmp_path),
             },
         )
@@ -196,7 +196,7 @@ def test_require_locked_and_checkpoint_file_verification(tmp_path):
     locked_env = {
         **raw["freeze"]["pinned_env"],
         "OPENAI_API_KEY": "sk-test",
-        "LONGMECH_MODEL_SNAPSHOT": "gpt-6.2-sol-2026-12-01",
+        "LONGMECH_MODEL_SNAPSHOT": "gpt-6.3-astra-2026-12-15",
         "LONGMECH_RESULT_DIR": str(tmp_path),
         "SAM3_CHECKPOINT_PATH": str(ckpt),
         "SAM3_CHECKPOINT_SHA256": digest,
@@ -208,7 +208,7 @@ def test_require_locked_and_checkpoint_file_verification(tmp_path):
         base_dir=tmp_path,
         env=locked_env,
     )
-    assert manifest.api_model_id == "gpt-6.2-sol"
+    assert manifest.api_model_id == "gpt-6.3-astra"
     assert manifest.model_snapshot == locked_env["LONGMECH_MODEL_SNAPSHOT"]
     assert manifest.sam3_checkpoint_path == str(ckpt)
     assert manifest.sam3_checkpoint_sha256 == digest
@@ -231,12 +231,12 @@ def test_require_locked_and_checkpoint_file_verification(tmp_path):
 @pytest.mark.parametrize(
     ("snapshot", "valid"),
     [
-        ("gpt-6.2-sol", True),
-        ("gpt-6.2-sol-2026-12-01", True),
-        ("gpt-6.2-astra", False),
-        ("gpt-6.2-astra-2026-12-01", False),
-        ("gpt-6.2-sol-2026-13-01", False),
-        ("gpt-6.2-sol-latest", False),
+        ("gpt-6.3-astra", True),
+        ("gpt-6.3-astra-2026-12-15", True),
+        ("gpt-6.2-sol", False),
+        ("gpt-6.2-sol-2026-12-15", False),
+        ("gpt-6.3-astra-2026-13-01", False),
+        ("gpt-6.3-astra-latest", False),
     ],
 )
 def test_freeze_validates_canonical_or_dated_snapshot_of_declared_model(tmp_path, snapshot, valid):
@@ -261,7 +261,7 @@ def test_adapter_uses_resolved_snapshot_and_checks_serving_weights(monkeypatch, 
     remote = import_module("longmech.protocol.robodojo.sam3_remote")
     raw = yaml.safe_load((ADAPTER_DIR / "deploy.yml").read_text(encoding="utf-8"))
     digest = raw["freeze"]["sam3_checkpoint_sha256"]
-    snapshot = "gpt-6.2-sol-2026-12-01"
+    snapshot = "gpt-6.3-astra-2026-12-15"
     for key, value in {
         **raw["freeze"]["pinned_env"],
         "LONGMECH_REQUIRE_FREEZE": "1",
@@ -296,7 +296,7 @@ def test_submission_profile_enforces_freeze_by_default_without_env(monkeypatch, 
     remote = import_module("longmech.protocol.robodojo.sam3_remote")
     raw = yaml.safe_load((ADAPTER_DIR / "deploy.yml").read_text(encoding="utf-8"))
     digest = raw["freeze"]["sam3_checkpoint_sha256"]
-    snapshot = "gpt-6.2-sol-2026-12-01"
+    snapshot = "gpt-6.3-astra-2026-12-15"
     monkeypatch.delenv("LONGMECH_REQUIRE_FREEZE", raising=False)
     monkeypatch.delenv("LONGMECH_MODEL_SNAPSHOT", raising=False)
     for key, value in {
@@ -325,13 +325,45 @@ def test_submission_profile_enforces_freeze_by_default_without_env(monkeypatch, 
 def test_freeze_manifest_rejects_model_or_effort_drift():
     raw = yaml.safe_load((ADAPTER_DIR / "deploy.yml").read_text(encoding="utf-8"))
 
-    drifted_model = {**raw, "freeze": {**raw["freeze"], "api_model_id": "gpt-6.2-astra"}}
+    drifted_model = {**raw, "freeze": {**raw["freeze"], "api_model_id": "gpt-6.2-sol"}}
     with pytest.raises(FreezeVerificationError, match="must match agent.model"):
         validate_deployment_freeze(drifted_model)
 
-    drifted_effort = {**raw, "freeze": {**raw["freeze"], "reasoning_effort": "high"}}
+    drifted_effort = {**raw, "freeze": {**raw["freeze"], "reasoning_effort": "xhigh"}}
     with pytest.raises(FreezeVerificationError, match="must match agent.reasoning_effort"):
         validate_deployment_freeze(drifted_effort)
+
+
+def test_freeze_allows_arbitrary_future_model_by_default_and_supports_strict_opt_in(tmp_path):
+    raw = yaml.safe_load((ADAPTER_DIR / "deploy.yml").read_text(encoding="utf-8"))
+    future_raw = {
+        **raw,
+        "agent": {**raw["agent"], "model": "gpt-7.0-preview"},
+        "freeze": {**raw["freeze"], "api_model_id": "gpt-7.0-preview"},
+    }
+    base_env = {
+        **raw["freeze"]["pinned_env"],
+        "OPENAI_API_KEY": "sk-test",
+        "LONGMECH_RESULT_DIR": str(tmp_path),
+    }
+
+    manifest = validate_deployment_freeze(
+        future_raw,
+        require_locked=True,
+        env={**base_env, "LONGMECH_MODEL_SNAPSHOT": "gpt-7.0-preview-2027-01-15"},
+    )
+    assert manifest.api_model_id == "gpt-7.0-preview"
+    assert manifest.model_snapshot == "gpt-7.0-preview-2027-01-15"
+
+    with pytest.raises(FreezeVerificationError, match="model snapshot"):
+        validate_deployment_freeze(
+            future_raw,
+            require_locked=True,
+            env={**base_env, "LONGMECH_MODEL_SNAPSHOT": "gpt-6.3-astra"},
+        )
+
+    with pytest.raises(FreezeVerificationError, match="not in DECLARED_MODELS"):
+        validate_deployment_freeze(future_raw, allow_undeclared_model=False)
 
 
 def test_declared_model_pricing_and_cost_formula():
@@ -340,6 +372,12 @@ def test_declared_model_pricing_and_cost_formula():
         "gpt-6.2-sol", input_tokens=1_000_000, cached_input_tokens=500_000, output_tokens=100_000,
     )
     assert sol_cost == pytest.approx(0.5 * 2.0 + 0.5 * 0.10 + 0.1 * 10.0)
+
+    # gpt-6.3-astra: $8.00 input, $0.40 cached, $40.00 output per 1M tokens.
+    astra_cost = estimate_episode_cost_usd(
+        "gpt-6.3-astra", input_tokens=1_000_000, cached_input_tokens=500_000, output_tokens=100_000,
+    )
+    assert astra_cost == pytest.approx(0.5 * 8.0 + 0.5 * 0.40 + 0.1 * 40.0)
 
     with pytest.raises(ValueError, match="cannot exceed"):
         estimate_episode_cost_usd(
@@ -358,8 +396,8 @@ def test_freeze_cli_hash_and_deploy_inspection(tmp_path, capsys):
     assert freeze_main(["--deploy", str(ADAPTER_DIR / "deploy.yml")]) == 0
     parsed = json.loads(capsys.readouterr().out)
     assert parsed["profile_role"] == "submission"
-    assert parsed["api_model_id"] == "gpt-6.2-sol"
-    assert parsed["reasoning_effort"] == "xhigh"
+    assert parsed["api_model_id"] == "gpt-6.3-astra"
+    assert parsed["reasoning_effort"] == "high"
     assert "sha256sum" in format_sha256_lock_command()
 
 

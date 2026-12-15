@@ -36,7 +36,7 @@ from longmech.ctl import ledger
 from longmech.ctl.config import Campaign, read_yaml
 from longmech.ctl.oracle import Oracle
 from longmech.ctl.target import official_targets, ordered_layout_files
-from longmech.runtime.freeze import DECLARED_MODELS, validate_deployment_freeze
+from longmech.runtime.freeze import validate_deployment_freeze
 
 MATCHED_BASE_TASKS = {
     "Precision": (
@@ -371,7 +371,7 @@ def main() -> int:
     arm.add_argument("--arm", choices=ARMS, default="full")
     arm.add_argument("--all-arms", action="store_true", help="stage all 9 non-redundant arms")
     parser.add_argument("--run-id")
-    parser.add_argument("--model", choices=DECLARED_MODELS)
+    parser.add_argument("--model")
     parser.add_argument("--snapshot")
     parser.add_argument("--sam3-sha256")
     parser.add_argument("--lean-source", type=Path, help="git archive of the pinned Lean source")

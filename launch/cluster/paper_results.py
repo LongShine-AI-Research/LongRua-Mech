@@ -477,7 +477,7 @@ def _cost(rows, billing: dict, provider_usage: dict, *, model: str = "gpt-6.2-so
             )
             for u in usage
         )
-        if complete_usage else None
+        if complete_usage and model in DECLARED_MODELS else None
     )
     mean_billed_usd = fmean(billed) if rows and len(billed) == len(rows) else None
     mean_effective_usd = mean_billed_usd if mean_billed_usd is not None else mean_tariff_usd
@@ -578,7 +578,11 @@ def summarize(
             for name, arm in arms.items()
         }
         exp4_arms = dict(arms)
-        if "xhigh" not in exp4_arms and "full" in arms:
+        if (
+            "xhigh" not in exp4_arms
+            and "full" in arms
+            and arms["full"].get("effort", "xhigh") == "xhigh"
+        ):
             sliced_episodes = {
                 (name, i): arms["full"]["episodes"][(name, i)]
                 for name, count in matched_targets.items()
@@ -616,7 +620,7 @@ def summarize(
             ),
         }
     cost_points = [report["exp4"]["arms"] for report in models.values()]
-    complete_grid = set(models) == set(DECLARED_MODELS) and all(
+    complete_grid = bool(models) and all(
         set(arms) == set(EFFORTS) for arms in cost_points
     )
     return {

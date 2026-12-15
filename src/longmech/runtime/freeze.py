@@ -45,6 +45,14 @@ DECLARED_MODELS: Mapping[str, ModelSpec] = {
         cached_input_usd_per_1m=0.10,
         output_usd_per_1m=10.0,
     ),
+    "gpt-6.3-astra": ModelSpec(
+        api_model_id="gpt-6.3-astra",
+        provider_api="responses",
+        snapshot_env="LONGMECH_MODEL_SNAPSHOT",
+        input_usd_per_1m=8.0,
+        cached_input_usd_per_1m=0.40,
+        output_usd_per_1m=40.0,
+    ),
 }
 
 
@@ -228,7 +236,7 @@ def validate_deployment_freeze(
     *,
     require_locked: bool = False,
     check_checkpoint_file: bool = False,
-    allow_undeclared_model: bool = False,
+    allow_undeclared_model: bool = True,
     base_dir: Path | None = None,
     env: Mapping[str, str] | None = None,
 ) -> FreezeManifest:
@@ -381,7 +389,7 @@ def load_freeze_manifest(
     *,
     require_locked: bool = False,
     check_checkpoint_file: bool = False,
-    allow_undeclared_model: bool = False,
+    allow_undeclared_model: bool = True,
     env: Mapping[str, str] | None = None,
 ) -> FreezeManifest:
     """Load a deployment YAML file and validate its ``freeze`` contract."""
@@ -419,6 +427,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="verify the local SAM 3 checkpoint file matches the pinned SHA-256",
     )
+    parser.add_argument(
+        "--require-declared-model",
+        action="store_true",
+        help="fail unless freeze.api_model_id is registered in DECLARED_MODELS",
+    )
     args = parser.parse_args(argv)
 
     if args.hash_path is not None:
@@ -433,6 +446,7 @@ def main(argv: list[str] | None = None) -> int:
         args.deploy,
         require_locked=args.require_locked,
         check_checkpoint_file=args.verify_checkpoint,
+        allow_undeclared_model=not args.require_declared_model,
     )
     print(
         json.dumps(

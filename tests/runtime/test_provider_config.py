@@ -31,8 +31,8 @@ def test_profiles_share_the_agent_defaults():
 
     expected_agent_maps = {
         "deploy.yml": {
-            "model": "gpt-6.2-sol",
-            "reasoning_effort": "xhigh",
+            "model": "gpt-6.3-astra",
+            "reasoning_effort": "high",
             "runtime": "codex",
             "builtin_spine": True,
             "spine_policy": "preconditioned",
