@@ -6,6 +6,21 @@ Existing Code-as-Policy / RUA 1.0 agents delegate both high-level program orches
 
 ---
 
+## RoboDojo Agent Track Results (46 Ledgers / 1,700 Episodes)
+
+Full local evaluation on `RoboDojo` (`arx_x5`, `action_type: joint`, `num_envs: 1`, `seed: 0`, Open excluded) using the frozen `freeze08` agent/runtime stack and stateless per-episode `codex` CLI (`facebook/sam3:sam3.pt`), verified via official RoboDojo `scripts/robodojo.sh summarize` (`46 latest timestamp folders, 0 mismatches`; all head/left-wrist/right-wrist videos present; deterministic native `UnStableError` layout skips preserved).
+
+| Model / Effort | Generalization (600) | Precision (400) | Long-Horizon (400) | Memory (300) | **4-Dim Avg** | Micro (1,700) | Macro (46) | Mean Time / Ep |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`gpt-6.3-astra @ high`** *(default, [XPolicyLab #292](https://github.com/XPolicyLab/XPolicyLab/pull/292))* | `84.17%` / `87.89` | `80.25%` / `82.41` | `90.00%` / `92.59` | `98.67%` / `98.83` | **`88.27%` / `90.43`** | `87.18%` / `89.64` | `86.39%` / `89.18` | `698.0s` |
+| `gpt-6.3-astra @ xhigh` | `84.00%` / `87.44` | `80.00%` / `82.19` | `90.75%` / `93.03` | `99.00%` / `99.00` | `88.44%` / `90.41` | `87.29%` / `89.56` | `86.43%` / `89.01` | `833.8s` |
+| **Δ (`xhigh − high`)** | `-0.17 pp` / `-0.45` | `-0.25 pp` / `-0.22` | `+0.75 pp` / `+0.44` | `+0.33 pp` / `+0.17` | `+0.17 pp` / `-0.02` | `+0.12 pp` / `-0.08` | `+0.04 pp` / `-0.17` | `+19.5%` |
+
+- **Cells report `SR (%) / Score`**. Generalization Standard vs. Random (300 eps each): `high` `85.67% / 89.13` vs. `82.67% / 86.65` (`Δ = −3.00 pp`); `xhigh` `85.67% / 88.52` vs. `82.33% / 86.37` (`Δ = −3.33 pp`).
+- **Matched-layout comparison (`n = 1,699`)**: `xhigh` `1,483/1,699 (87.29%)` vs. `high` `1,481/1,699 (87.17%)`, `W/L/T = 99 / 97 / 1,503` (two-sided exact McNemar `p = 0.9431`; `press_by_number` differed by 1 native-skipped layout, `9` vs. `50`, both succeeded). Across all completed episode records (`n = 1,706` for `xhigh`, `n = 1,707` for `high`), `xhigh` yields no statistically significant gain while increasing mean episode latency by `+19.5%`, total output tokens by `+48.9%` (`16.72M` vs. `11.23M`), and reasoning output tokens by `2.00×` (`5.45M` vs. `2.73M`). Accordingly, **`gpt-6.3-astra @ high`** remains the default submission profile in `deploy.yml` (pinned release tag `freeze/freeze08-astra63-20261215`, `872e05a`).
+
+---
+
 ## Architecture (5-Layer Runtime & Control Plane)
 
 | Layer | Package | Responsibility |
@@ -24,7 +39,7 @@ Existing Code-as-Policy / RUA 1.0 agents delegate both high-level program orches
 - **Symmetrical Dual-Ingress Allowlist (§2, §6)**: Both evaluator egress (`integrations/xpolicylab/LongMech/deploy.py` via `policy_observation`) and policy ingress (`ComplianceGate`) enforce the recursive `ObservationEnvelope` allowlist. Depth images, ground-truth poses, privileged simulator states, `task_name`, `eval_seed`, and `layout` metadata are stripped before entering the policy server.
 - **Prompt & Termination Noninterference (§1, §6)**: The static prompt prefix before `## Detail Description` is byte-identical across all tasks. The evaluator exclusively drives `TASK_ENV.is_episode_end()` and `TASK_ENV.take_action(...)`, and `close_episode` carries no payload.
 - **Episode Isolation & Zero Rollout Feedback (§3, §4)**: Zero RL, zero rollout-feedback tuning, and zero task/seed/layout branching. Every episode cold-starts from the same frozen state, reconstructing runtime objects and running Codex in an isolated temporary `CODEX_HOME` with memory, shell, web, and user configs disabled.
-- **Benchmark Scope & Frozen Artifact (§7)**: Scoped to the **46 scored RoboDojo Agent Track ledgers / 1,700 episodes** across Generalization, Precision, Long-Horizon, and Memory (Open excluded). Uses the single frozen profile (`deploy.yml`: `gpt-6.2-sol`, `reasoning_effort: xhigh`, `host_guards: false` default in `freeze08` with opt-in binding `PlacementGuard` via `host_guards: true` / `LONGMECH_RELEASE_GUARD=1`, frozen open-weights `facebook/sam3:sam3.pt` SHA-256 pinned).
+- **Benchmark Scope & Frozen Artifact (§7)**: Scoped to the **46 scored RoboDojo Agent Track ledgers / 1,700 episodes** across Generalization, Precision, Long-Horizon, and Memory (Open excluded). Uses the single frozen profile (`deploy.yml`: `gpt-6.3-astra`, `reasoning_effort: high`, `host_guards: false` default in `freeze08` with opt-in binding `PlacementGuard` via `host_guards: true` / `LONGMECH_RELEASE_GUARD=1`, frozen open-weights `facebook/sam3:sam3.pt` SHA-256 pinned).
 
 ---
 
@@ -98,7 +113,7 @@ PYTHONPATH=src python -m pytest -q
 
 | Profile | Role | Spine Policy | Host Guards | Contact Servo | Refinement | Reasoning Effort |
 | --- | --- | --- | --- | --- | --- | --- |
-| `deploy.yml` | **Official Frozen Submission** | `preconditioned` | `false` (opt-in `true` / `LONGMECH_RELEASE_GUARD=1`) | `true` | `true` | `xhigh` |
+| `deploy.yml` | **Official Frozen Submission** | `preconditioned` | `false` (opt-in `true` / `LONGMECH_RELEASE_GUARD=1`) | `true` | `true` | `high` |
 | `deploy.none.yml` | No-Spine Ablation | `none` (`builtin_spine: false`) | `false` | `true` | `true` | `xhigh` |
 | `deploy.strict.yml` | Mandatory-Spine Ablation | `strict` | `false` | `true` | `true` | `xhigh` |
 | `deploy.advisory.yml` | Advisory-Guard Ablation | `preconditioned` | `false` (`LONGMECH_ADVISORY_GUARDS=1`) | `true` | `false` | `xhigh` |
