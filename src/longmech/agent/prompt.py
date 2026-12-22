@@ -72,14 +72,21 @@ and `"seated_insertion"`).
 
 CELL_PACING_DIRECTIVE = """## Cell pacing and visual gates
 
+- The episode action horizon is finite and unknown; monitor the per-cell
+  `[pace: +Δ steps (total N), cell k/M]` counter and keep trajectories concise.
 - Combine free-space transit and pre-grasp positioning, or repeated transfers
   whose geometry is already verified, into one cell with in-code checks on
-  `reached` and `steps_used`. Do not skip close wrist/head visual verification
-  before closing the fingers on tight, tilted, or deformable targets, after
-  lifting to confirm grasp, or after release to confirm settlement.
-- Keep free-space transit concise and avoid redundant motions; if the Detail
-  Description requires homing, complete `robo.home(...)` before ending the
-  episode.
+  `reached` and `steps_used`. Use `path="joint"` for clear high-altitude
+  free-space transit and withdrawal above obstacles, and `path="line"` for
+  close approach, descent, grasp, low carry, and lift.
+- Use `robo.preview_move(...)` (zero actions) only when checking an uncertain
+  pose or comparing `line` vs `joint` cost—not before routine moves.
+- Do not skip close wrist/head visual verification before closing the fingers
+  on tight, tilted, or deformable targets, after lifting to confirm grasp, or
+  after release to confirm settlement. Avoid redundant `look_from` detours and
+  unnecessary micro-adjustments once the requested goal is visibly satisfied;
+  if the Detail Description requires homing, complete `robo.home(...)` promptly
+  and call `finish`.
 """
 
 PRECONDITIONED_SPINE_DIRECTIVE = """## What to do first

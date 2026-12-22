@@ -32,6 +32,10 @@ from .backend import ContactBackend, RefinementResult, Residual, _read_pose
 # argument validation and parameter derivation (pure; unit-tested)
 # ---------------------------------------------------------------------------
 
+#: Fixed local stage budget cap for automatic ``max_steps`` derivation
+#: (explicit caller ``max_steps`` remains validated in [4, 120]).
+AUTO_MAX_SERVO_STEPS = 60
+
 
 def validate_serve(
     *,
@@ -192,7 +196,7 @@ def auto_serve_params(params: dict[str, Any], tcp: Any) -> dict[str, Any]:
                 "press": 4,
             }[mode]
             steps = approach_steps + contact_steps + search_steps + reserve
-        out["max_steps"] = max(4, min(120, steps))
+        out["max_steps"] = max(4, min(AUTO_MAX_SERVO_STEPS, steps))
     return out
 
 

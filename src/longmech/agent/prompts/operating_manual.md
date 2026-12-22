@@ -41,8 +41,15 @@ The official Detail Description governs the requested scene and terminal state.
 
 - `move_to` solves inverse kinematics and drives joint targets. `path="auto"`
   prefers a straight line, at about 2.5 cm or eight degrees per native action,
-  and may fall back to a joint swing of up to 0.15 rad per joint per action.
-  Use `path="line"` for clearance-sensitive approach, descent, and lift.
+  and falls back to a table-clearance-checked joint swing of up to 0.15 rad per
+  joint per action. Use `path="joint"` for clear high-altitude free-space
+  transit and withdrawal well above obstacles (typically 2–3x fewer native
+  actions); use `path="line"` for close approach, descent, grasp, low carry,
+  and lift near objects.
+- `preview_move` performs a zero-step read-only kinematic dry-run (IK reach,
+  table clearance, planned path, and `steps_est`) without moving the robot. Use
+  it only for uncertain poses or comparing `line` vs `joint` cost, not before
+  routine moves.
 - Inspect `ik_error`, `note`, `blocked`, `steps_used`, and the actual final
   position and rotation. Unreachable or unsafe poses can fail with no native
   steps. A nearby feasible approximation can be taken and reported. Adjust
@@ -136,10 +143,14 @@ The official Detail Description governs the requested scene and terminal state.
 
 ## Action budget and grasp recovery
 
+- The episode has a finite unknown native-action horizon. Watch the per-cell
+  `[pace: +Δ steps (total N), cell k/M]` counter, use `path="joint"` for clear
+  high-altitude transit/withdrawal, and avoid redundant `look_from` detours or
+  perfectionist micro-adjustments once the requested goal is visibly satisfied.
 - If closing on a thin or compact part yields `holding=False` or slips twice at
   a similar pose, do not repeat the same pinch; inspect from a close wrist
   view, re-check support height, or change jaw heading, pitch, or arm.
-- Avoid unnecessary detours so any required `robo.home(...)` completes before
+- Complete any required `robo.home(...)` promptly and call `finish` before
   `truncated` closes the action port.
 
 ## Verify and recover

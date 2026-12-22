@@ -381,6 +381,7 @@ class EpisodeEngine:
                     return "Cell budget exhausted. Call finish with your observed outcome.", ()
                 cell_calls += 1
                 displayed.clear()
+                steps_before = backend.env_steps()
                 error = ""
                 try:
                     if config.stepwise:
@@ -395,13 +396,18 @@ class EpisodeEngine:
                     text += f"\n{robot.state()}"
                 if not backend.episode_over():
                     used_steps = backend.env_steps()
-                    step_part = (
-                        f"step {used_steps}, "
-                        if isinstance(used_steps, int) and not isinstance(used_steps, bool)
-                        else ""
-                    )
+                    if isinstance(used_steps, int) and not isinstance(used_steps, bool):
+                        delta_steps = (
+                            max(0, used_steps - steps_before)
+                            if isinstance(steps_before, int)
+                            and not isinstance(steps_before, bool)
+                            else 0
+                        )
+                        step_part = f"+{delta_steps} steps (total {used_steps}), "
+                    else:
+                        step_part = ""
                     rem_time = max(0.0, deadline - monotonic())
-                    footer = f"[budget: {step_part}cell {cell_calls}/{config.max_turns}]"
+                    footer = f"[pace: {step_part}cell {cell_calls}/{config.max_turns}]"
                     low_time = config.budget_s >= 600.0 and rem_time < 0.20 * config.budget_s
                     if low_time:
                         hint = (

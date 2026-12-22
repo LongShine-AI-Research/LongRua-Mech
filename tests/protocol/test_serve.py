@@ -816,3 +816,58 @@ def test_serve_logs_axial_shadow_to_jsonl_without_exposing_to_policy(monkeypatch
         "candidate_xyz": [0.1, 0.2, 0.8],
         "confidence": 0.91,
     }
+
+
+def test_preview_move_is_zero_step_and_path_joint_saves_actions():
+    from longmech.agent.prompt import build_prompt
+    from longmech.protocol.robodojo.robot import MovePreview
+
+    # Two independent devices starting at the same pose to compare line vs joint cost.
+    dev_line = JointDevice(stop_after=100, blocked=False)
+    dev_joint = JointDevice(stop_after=100, blocked=False)
+    be_line = NativeBackend(dev_line, enable_refinement=False)
+    be_joint = NativeBackend(dev_joint, enable_refinement=False)
+    robot_line = RoboDojoRobot(be_line)
+    robot_joint = RoboDojoRobot(be_joint)
+
+    # Pick a high-altitude far target well above the table where both line & joint succeed.
+    goal = (0.12, -0.08, 0.98)
+    be_line._primitives._measured_heights[("block", 0.75)] = 0.78
+
+    prev_line = robot_line.preview_move(
+        goal, arm="right", pitch=45.0, yaw=20.0, roll=0.0, path="line"
+    )
+    prev_joint = robot_line.preview_move(
+        goal, arm="right", pitch=45.0, yaw=20.0, roll=0.0, path="joint"
+    )
+    assert isinstance(prev_line, MovePreview)
+    assert isinstance(prev_joint, MovePreview)
+    assert prev_line.reachable is True and prev_line.path == "line"
+    assert prev_joint.reachable is True and prev_joint.path == "joint"
+    assert prev_joint.steps_est > 0 and prev_line.steps_est > prev_joint.steps_est
+    assert prev_joint.target_angles == {"pitch": 45.0, "yaw": 20.0, "roll": 0.0}
+    assert prev_joint.ik_error is None
+    # Strictly zero env steps and read-only (height cache preserved).
+    assert be_line.env_steps() == 0
+    assert be_line._primitives._measured_heights == {("block", 0.75): 0.78}
+
+    # Unreachable pose returns reachable=False, steps_est=0, ik_error populated, still 0 steps.
+    bad = robot_line.preview_move((0.30, 1.50, 1.80), arm="right", pitch=90.0)
+    assert bad.reachable is False
+    assert bad.steps_est == 0
+    assert bad.path is None
+    assert bad.ik_error is not None and "out of reach" in bad.ik_error
+    assert be_line.env_steps() == 0
+
+    # Execute actual moves and verify Move.path is populated and path="joint" uses fewer steps.
+    mv_line = robot_line.move_to(goal, arm="right", pitch=45.0, yaw=20.0, roll=0.0, path="line")
+    mv_joint = robot_joint.move_to(goal, arm="right", pitch=45.0, yaw=20.0, roll=0.0, path="joint")
+    assert mv_line.reached is True and mv_line.path == "line"
+    assert mv_joint.reached is True and mv_joint.path == "joint"
+    assert mv_joint.steps_used < mv_line.steps_used
+
+    # Verify prompt exposes preview_move and path="joint" guidance without leaking step_limit.
+    prompt = build_prompt(be_line.observation().spec, robot_line, robot_line.POLICY_MEMBERS)
+    assert "robo.preview_move" in prompt
+    assert 'path="joint"' in prompt
+    assert "step_limit" not in prompt
