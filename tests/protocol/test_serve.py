@@ -732,6 +732,13 @@ def test_route_a_support_witness_flat_pad_container_and_wrist_rotation(monkeypat
     assert robot.set_gripper("right", robot.OPEN).opening == pytest.approx(1.0, abs=0.01)
     assert backend.last_release_decision("right")["status"] == "pass"
 
+    assert NativeBackend._is_tabletop_prompt("table")
+    assert NativeBackend._is_tabletop_prompt("brown wooden tabletop")
+    assert NativeBackend._is_tabletop_prompt("bare work surface")
+    assert not NativeBackend._is_tabletop_prompt("object on wooden table")
+    assert not NativeBackend._is_tabletop_prompt("wooden pad on tabletop")
+    assert not NativeBackend._is_tabletop_prompt("support fixture table")
+
 
 def test_serve_uses_contract_budget_without_reading_episode_step_limit(monkeypatch, tmp_path):
     import json

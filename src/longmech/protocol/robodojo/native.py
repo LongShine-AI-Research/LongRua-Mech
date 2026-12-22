@@ -423,23 +423,25 @@ class NativeBackend(Backend):
 
     @staticmethod
     def _is_tabletop_prompt(cleaned: str) -> bool:
-        table_aliases = frozenset(
-            {"table", "tabletop", "desk", "workspace", "worktable", "surface"},
+        table_aliases = (
+            "tabletop surface", "table surface", "work surface",
+            "wooden surface", "wood surface",
+            "tabletop", "worktable", "workspace", "table", "desk", "surface",
         )
-        if cleaned in table_aliases:
-            return True
-        if cleaned.endswith((
-            " table", " tabletop", " desk", " worktable",
-            " work surface", " table surface", " wood surface",
-            " wooden surface", " tabletop surface",
-        )):
-            non_table = {
-                "rack", "stand", "tree", "holder", "pad", "disk", "disc",
-                "coaster", "tray", "box", "basket", "bin", "dustbin",
-                "bowl", "cup", "mug", "block", "tower", "plate", "mat",
-                "peg", "hook", "rod", "bolt", "tube", "slot", "toaster",
-            }
-            return not (set(re.findall(r"[a-z]+", cleaned)) & non_table)
+        surface_modifiers = frozenset({
+            "the", "a", "an", "bare", "empty", "open", "flat", "main", "top", "plain",
+            "work", "working", "wood", "wooden", "laminate", "metal", "plastic", "smooth",
+            "brown", "white", "black", "gray", "grey", "beige", "tan", "light", "dark",
+            "left", "right", "center", "centre", "middle", "front", "back", "near", "far",
+        })
+        normalized = " ".join(cleaned.split())
+        for noun in table_aliases:
+            if normalized == noun:
+                return True
+            if normalized.endswith(f" {noun}"):
+                prefix = normalized[: -(len(noun) + 1)]
+                tokens = re.findall(r"[a-z]+", prefix)
+                return bool(tokens) and set(tokens) <= surface_modifiers
         return False
 
     def _cache_support_witness(self, label: str, payload: Mapping[str, Any] | None) -> None:

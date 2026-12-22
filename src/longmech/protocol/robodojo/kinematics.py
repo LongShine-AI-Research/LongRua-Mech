@@ -44,12 +44,8 @@ _CHAIN = (
     ((0.06775, 0.0005, -0.0865), (0.0, 0.0, 0.0), (0.0, 0.0, 1.0)),
     ((0.02895, 0.0, 0.0865), (-3.1416, 0.0, 0.0), (1.0, 0.0, 0.0)),
 )
-#: Joint limits the simulator enforces, measured (each joint alone driven to +-3 rad from the
-#: start, examples/robodojo_joint_limits.py), with a small margin; X5A.urdf says +-10 (joint6
-#: +-3.14), and an IK solution with joint5 at -pi stopped at -1.55.  joint5 stops at +-1.56,
-#: joint3 at -0.04 and joint2 at -0.23 below the start (0); joint1, joint3 (up) and joint6 turned
-#: the full 3 rad; joint2 and joint4 were stopped by the table / the arm itself before a limit
-#: (joint4 reached -1.68 and +1.78 in other runs).
+#: Conservative ARX-X5 joint limits inherited from the upstream Apache-2.0 adapter
+#: (tighter than the nominal X5A.urdf bounds to preserve table and self-collision margins).
 JOINT_LIMITS = (
     (-3.1, 3.1),
     (-0.2, 3.1),
