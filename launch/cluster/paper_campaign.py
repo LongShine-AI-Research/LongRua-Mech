@@ -97,6 +97,7 @@ ARMS = {
     "guards-only": MATCHED_EFFORT | {"host_guards": True, "enable_refinement": False},
     "medium": {"reasoning_effort": "medium", "host_guards": False},
     "high": MATCHED_EFFORT | {"host_guards": False, "enable_refinement": True},
+    "high-full": {"reasoning_effort": "high", "host_guards": False},
     "xhigh": {"reasoning_effort": "xhigh", "host_guards": False},
 }
 # Stage 9 non-redundant arms; Exp-4 xhigh is sliced on the exact 240 matched layouts from full.
@@ -252,11 +253,11 @@ def stage_arm(
         raise ValueError("--prepare needs --run-id, --model, --snapshot and --sam3-sha256")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}", args.run_id):
         raise ValueError("--run-id must be a short alphanumeric identifier")
-    cohort = "full" if args.arm == "full" else "matched"
+    cohort = "full" if args.arm in ("full", "high-full") else "matched"
     task_targets = jobs(manifest, cohort)
     deployment = deployment_for(args.arm, args.model, args.snapshot, args.sam3_sha256)
     profile = read_yaml(args.profile)
-    model_name = args.model.removeprefix("gpt-6.2-")
+    model_name = re.sub(r"[^A-Za-z0-9_]+", "_", args.model.removeprefix("gpt-6.2-")).strip("_")
     policy = f"LongMech_{args.run_id}_{model_name}_{args.arm.replace('-', '_')}"
     state = args.prepare.resolve() / policy
     deploy_dir = state / "policy" / policy
