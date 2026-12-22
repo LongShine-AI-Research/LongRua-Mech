@@ -46,7 +46,15 @@ def observation():
 
 
 class Env:
-    episode_step_limit = 4
+    _horizon = 4
+
+    @property
+    def step_lim(self):
+        raise AssertionError("policy adapter must never read TASK_ENV.step_lim")
+
+    @property
+    def episode_step_limit(self):
+        raise AssertionError("policy adapter must never read TASK_ENV.episode_step_limit")
 
     def __init__(self):
         self.actions = []
@@ -91,7 +99,7 @@ def test_encoded_debug_round_trip_stops_at_official_termination(monkeypatch):
         assert obs["extra_info"] == {"detailed_instruction": "Hold position."}
         assert obs["state"] == HOLD
         assert obs["additional_info"] == {
-            "longmech": {"step": step, "step_limit": 4, "pictures_behind": 0},
+            "longmech": {"step": step, "pictures_behind": 0},
         }
         assert set(obs["vision"]) == {"cam_head", "cam_right_wrist"}
         for cam in obs["vision"].values():
@@ -111,7 +119,7 @@ def test_policy_finishing_early_leaves_scoring_to_the_evaluator():
             self.success = True  # RoboDojo's provisional initialization.
 
         def is_episode_end(self):
-            if len(self.actions) == self.episode_step_limit:
+            if len(self.actions) == self._horizon:
                 self.success = False
                 return True
             return False
@@ -135,7 +143,7 @@ def test_policy_finishing_early_leaves_scoring_to_the_evaluator():
     env = BudgetEnv()
     client = InProcessClient(FinishedPolicy())
     eval_one_episode(env, client)
-    assert env.actions == [HOLD] * env.episode_step_limit
+    assert env.actions == [HOLD] * env._horizon
     assert env.success is False
     assert [name for name, _ in client.calls] == [
         "reset", "update_obs", "get_action", "close_episode",
@@ -162,7 +170,7 @@ def test_model_ingress_applies_the_whitelist_even_for_direct_rpc():
     assert set(policy) == {"extra_info", "state", "vision", "additional_info"}
     assert policy["extra_info"] == {"detailed_instruction": "Hold position."}
     assert policy["state"] == HOLD
-    assert policy["additional_info"] == {"longmech": {"step": 100, "step_limit": 5000}}
+    assert policy["additional_info"] == {"longmech": {"step": 100}}
     assert {name: set(cam) for name, cam in policy["vision"].items()} == {
         "cam_head": {"color"}, "cam_right_wrist": {"color"},
     }
@@ -217,7 +225,8 @@ def test_audit_counts_final_action_without_a_terminal_observation(monkeypatch, t
     custody = record["custody_summary"]
     assert custody["step_version"] == 2
     budget = custody["step_budget"]
-    assert budget["remaining"] == 2
+    assert budget["env_steps"] == len(env.actions)
+    assert "limit" not in budget and "remaining" not in budget
     assert budget["phases"][-1]["steps_used"] == 2
 
 

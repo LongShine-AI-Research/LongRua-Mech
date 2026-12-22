@@ -19,18 +19,10 @@ class HostCustodyLedger:
         self._phases: list[dict[str, Any]] = []
         self._release_checks: list[dict[str, Any]] = []
         self._env_steps: int | None = None
-        self._step_limit: int | None = None
 
-    def update_budget(self, env_steps: int | None, step_limit: int | None) -> None:
+    def update_budget(self, env_steps: int | None) -> None:
         if env_steps is not None:
             self._env_steps = max(self._env_steps or 0, env_steps)
-        if step_limit is not None:
-            self._step_limit = step_limit
-
-    def _remaining(self) -> int | None:
-        if self._step_limit is None or self._env_steps is None:
-            return None
-        return max(0, self._step_limit - self._env_steps)
 
     def sighting(self, tool: str, *, found: bool) -> None:
         record = {
@@ -45,13 +37,10 @@ class HostCustodyLedger:
         self._fresh.append(record)
 
     def begin_phase(self, name: str, arm: str, *, reserve_steps: int) -> dict[str, Any]:
-        remaining = self._remaining()
         return {
             "phase": name,
             "arm": arm,
             "reserve_steps": reserve_steps,
-            "remaining_before": remaining,
-            "below_reserve": None if remaining is None else remaining < reserve_steps,
         }
 
     def end_phase(
@@ -74,11 +63,8 @@ class HostCustodyLedger:
             self._missed_grasps.append({"arm": arm, "step_version": self._step_version})
         elif name == "grasp" and holding is True:
             self._misses.pop(arm, None)
-        remaining = self._remaining()
-        below_reserve = None if remaining is None else remaining < phase["reserve_steps"]
         self._phases.append({
-            **phase, "remaining_after": remaining, "steps_used": steps_used,
-            "below_reserve_after": below_reserve,
+            **phase, "steps_used": steps_used,
             "contact": contact, "step_version": self._step_version,
             "holding": holding if isinstance(holding, bool) else None,
         })
@@ -96,8 +82,6 @@ class HostCustodyLedger:
             "release_checks": self._release_checks,
             "step_budget": {
                 "env_steps": self._env_steps,
-                "limit": self._step_limit,
-                "remaining": self._remaining(),
                 "phases": self._phases,
             },
         })

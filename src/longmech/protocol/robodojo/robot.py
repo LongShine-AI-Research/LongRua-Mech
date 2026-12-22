@@ -163,9 +163,8 @@ class Gripper:
     width_m: after a close, the width of what is held, across the fingers
         (0.0 when nothing is), else None.
     steps_used: native actions consumed.
-    step / step_limit: native actions executed so far and the episode budget
-        (None if the runtime did not report them).
-    truncated: the native-action budget ran out.
+    step: native actions executed so far (None if the runtime did not report it).
+    truncated: the action port ended.
     commanded_opening: requested jaw opening (0 = close, 1 = full OPEN).
     release_state: ``"unverified"`` after any OPEN, including a full OPEN;
         ``"not_requested"`` after a close. Inspect withdrawal RGB for detachment.
@@ -178,7 +177,6 @@ class Gripper:
     width_m: float | None
     steps_used: int
     step: int | None
-    step_limit: int | None
     truncated: bool
     commanded_opening: float | None = None
     release_state: str = "not_requested"
@@ -564,7 +562,7 @@ class RoboDojoRobot:
         self._show_requests: list[bytes] = []
         self._locate_query_history: tuple[int | None, list] = (None, [])
         self._custody = custody if custody is not None else HostCustodyLedger()
-        self._custody.update_budget(backend.env_steps(), backend.step_limit())
+        self._custody.update_budget(backend.env_steps())
         if enable_servo_tools:
             self.POLICY_MEMBERS = (*self.POLICY_MEMBERS, *self.SERVO_MEMBERS)
 
@@ -616,7 +614,7 @@ class RoboDojoRobot:
         else:
             phase, reserve = tool, 1
         before = self._backend.env_steps()
-        self._custody.update_budget(before, self._backend.step_limit())
+        self._custody.update_budget(before)
         budget = self._custody.begin_phase(phase, kwargs["arm"], reserve_steps=reserve)
         payload: dict[str, Any] = {}
         try:
@@ -629,7 +627,7 @@ class RoboDojoRobot:
             )
         finally:
             after = self._backend.env_steps()
-            self._custody.update_budget(after, self._backend.step_limit())
+            self._custody.update_budget(after)
             delta = 0 if after is None or before is None else after - before
             steps = max(delta, int(payload.get("steps_used") or 0))
             holding = payload.get("holding") if tool == "grip" else payload.get("held")
@@ -962,9 +960,6 @@ class RoboDojoRobot:
                 width_m=float(width) if width is not None else None,
                 steps_used=int(p.get("steps_used", 0)),
                 step=int(status["step"]) if status.get("step") is not None else None,
-                step_limit=(
-                    int(status["step_limit"]) if status.get("step_limit") is not None else None
-                ),
                 truncated=state.truncated,
                 commanded_opening=p["commanded_opening"],
                 release_state=p["release_state"],

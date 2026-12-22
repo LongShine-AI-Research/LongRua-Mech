@@ -68,7 +68,7 @@ def test_episode_state_is_shared_by_cells_and_reset_between_episodes():
                 return '```python\ncounter = 42\n```'
             if len(messages) == 5:
                 return '```python\nprint(counter)\n```'
-            assert messages[-1].text.strip() == "42"
+            assert messages[-1].text.splitlines()[0] == "42"
             return '{"finish":"Done observing."}'
 
     engine = EpisodeEngine(AgentConfig(runtime="openai", builtin_spine=False), Provider())
@@ -199,18 +199,22 @@ def test_opening_at_the_native_port(opening, status, enforce, dispatched):
         assert (audit[0]["applied"], audit[0]["vetoed"]) == (dispatched, not dispatched)
 
 
-def test_episode_engine_emits_budget_footer_and_low_budget_warning():
-    class LimitedStation(Station):
-        def __init__(self, limit: int) -> None:
-            super().__init__()
-            self.limit = limit
+def test_episode_engine_emits_budget_footer_and_low_time_budget_warning(monkeypatch):
+    from time import monotonic as real_monotonic
 
+    from longmech.runtime import engine as engine_mod
+
+    class LimitedStation(Station):
         def get_obs(self):
             obs = super().get_obs()
+            # Even if a raw obs includes an unwhitelisted step_limit, the policy must ignore it.
             obs["additional_info"] = {
-                "longmech": {"step": len(self.actions), "step_limit": self.limit}
+                "longmech": {"step": len(self.actions), "step_limit": 10}
             }
             return obs
+
+    clock = [real_monotonic()]
+    monkeypatch.setattr(engine_mod, "monotonic", lambda: clock[0])
 
     seen_texts = []
     seen_prompts = []
@@ -219,19 +223,24 @@ def test_episode_engine_emits_budget_footer_and_low_budget_warning():
         def complete(self, messages, *, timeout_s):
             if len(messages) == 1:
                 seen_prompts.append(messages[0].text)
+                clock[0] += 500.0  # 100s left out of 600s (< 20%) triggers low time budget.
                 return '```python\nrobo.set_gripper("left", robo.CLOSE)\n```'
             seen_texts.append(messages[-1].text)
             return '{"finish":"Done."}'
 
     res = EpisodeEngine(
-        AgentConfig(runtime="openai", builtin_spine=False, images="none"),
+        AgentConfig(runtime="openai", builtin_spine=False, images="none", budget_s=600.0),
         CaptureProvider(),
-    ).run(NativeBackend(LimitedStation(limit=10)))
+    ).run(NativeBackend(LimitedStation()))
     assert res.reason == "finished"
     assert len(seen_texts) == 1
     assert "## Cell pacing and visual gates" in seen_prompts[0]
-    assert "[budget: step 2/10 (8 left), cell 1/100]" in seen_texts[0]
-    assert "low budget: consolidate free-space transit and reserve >=25 steps" in seen_texts[0]
+    assert "step_limit" not in seen_prompts[0]
+    assert "[budget: step 2, cell 1/100]" in seen_texts[0]
+    assert "low time budget: consolidate free-space transit and complete any requested home()" in (
+        seen_texts[0]
+    )
+    assert "2/10" not in seen_texts[0] and "8 left" not in seen_texts[0]
 
     stepwise_prompt = ""
 
@@ -240,15 +249,20 @@ def test_episode_engine_emits_budget_footer_and_low_budget_warning():
             nonlocal stepwise_prompt
             if len(messages) == 1:
                 stepwise_prompt = messages[0].text
+                clock[0] += 500.0
                 return '```python\nprint(robo.set_gripper("left", -1))\n```'
             seen_texts.append(messages[-1].text)
             return '{"finish":"Done."}'
 
     sw_res = EpisodeEngine(
-        AgentConfig(runtime="openai", spine_policy="none", stepwise=True, images="none"),
+        AgentConfig(
+            runtime="openai", spine_policy="none", stepwise=True, images="none", budget_s=600.0,
+        ),
         StepwiseCapture(),
-    ).run(NativeBackend(LimitedStation(limit=10)))
+    ).run(NativeBackend(LimitedStation()))
     assert sw_res.reason == "finished"
     assert "## Cell pacing and visual gates" not in stepwise_prompt
     assert "into one cell" not in stepwise_prompt
-    assert "prioritize essential actions and reserve >=25 steps for home()" in seen_texts[1]
+    assert "low time budget: prioritize essential actions and complete any requested home()" in (
+        seen_texts[1]
+    )

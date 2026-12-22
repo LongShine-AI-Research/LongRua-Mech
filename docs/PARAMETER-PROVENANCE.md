@@ -131,7 +131,7 @@ the arm joint Jacobian `e_xyz = J(q_meas)[:3] @ (q_cmd - q_meas)` (`residual_sou
 | `GRASP_RESERVE`, `PLACE_RESERVE`, `INSERT_RESERVE` | `GRASP_RESERVE = 14` (`10` close + `2` lift + `2` margin); `PLACE_RESERVE = 16` (`10` open + `4` withdraw + `2` margin); `INSERT_RESERVE = 6` (`4` pull + `2` margin). Lateral search truncates to points fitting outside the reserve. |
 | `GRASP_LIFT_M`, `PLACE_LIFT_M` and release | `GRASP_LIFT_M = 0.003 m` (`2 × 1.5 mm` verification lift); `PLACE_LIFT_M = 0.01 m` (`4 × 2.5 mm` withdrawal). Mechanical release requires opening `≥ 0.8` (`89.6 mm` nominal gap) and measured withdrawal `≥ 0.8 × 10 mm = 8 mm`, supplemented by host release/landing guards when enabled. |
 | `TURN_STEP_DEG`, `TURN_BACKOFF_DEG`, `TURN_CAP_FACTOR`, `TURN_TOL_DEG` | `TURN_STEP_DEG = 5.0°` (ordinary arrival angle), `TURN_BACKOFF_DEG = 2.0°` on residual `> TURN_CAP_FACTOR × touch` (`3.0 × touch`, max 3 stalls), `TURN_TOL_DEG = 3.0°` angular completion slack. |
-| `tool.py` `EPISODE_HOME_RESERVE` | `25` native actions reserved at the tail of an episode before `serve()` truncates action budgets, preserving sufficient steps (`HOME_TRIES = 3` / nominal 20 mm return path) for safe post-manipulation homing without hitting `step_limit` mid-contract. |
+| Evaluator horizon isolation | `ContactServo` and `run_contract` use only the contract's own validated `max_steps` forecast (`4–120` actions) and never read or infer any evaluator step horizon (`TASK_ENV.step_lim`). |
 
 ## Multi-view wrist local feature refiner (`refine_target`)
 

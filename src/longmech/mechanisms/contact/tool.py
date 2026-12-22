@@ -97,10 +97,6 @@ def step_of(backend: ContactBackend) -> int | None:
         return None
 
 
-EPISODE_HOME_RESERVE = 25
-MIN_CONTRACT_STEPS = 4
-
-
 def run_contract(
     backend: ContactBackend,
     params: Mapping[str, Any],
@@ -144,23 +140,6 @@ def run_contract(
         return result
 
     params = auto_serve_params(validated, tcp)
-    rem_ep: int | None = None
-    rem_getter = getattr(backend, "remaining_episode_steps", None)
-    if callable(rem_getter):
-        try:
-            rem_val = rem_getter()
-            if isinstance(rem_val, int) and not isinstance(rem_val, bool):
-                rem_ep = rem_val
-        except Exception:
-            rem_ep = None
-    if isinstance(rem_ep, int) and rem_ep > 0:
-        if rem_ep < 160 and (params.get("_param_sources") or {}).get("steps") == "auto":
-            params["max_steps"] = min(
-                params["max_steps"],
-                max(MIN_CONTRACT_STEPS, (rem_ep - EPISODE_HOME_RESERVE) // 2),
-            )
-        allowed = max(MIN_CONTRACT_STEPS, rem_ep - EPISODE_HOME_RESERVE)
-        params["max_steps"] = min(params["max_steps"], allowed)
     try:
         run = ContactServo(backend, params)
     except (TypeError, ValueError) as exc:  # Invalid host policy or calibration.

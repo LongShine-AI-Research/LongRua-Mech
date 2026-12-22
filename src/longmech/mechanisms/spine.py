@@ -151,18 +151,18 @@ def _record(memory, stage, action, verdict=None, note=""):
 class _Stage:
     """Apply the same budget and episode-end checks throughout a motion stage."""
 
-    def __init__(self, robo, name, state, memory, step_limit):
+    def __init__(self, robo, name, state, memory, action_budget):
         self.robo = robo
         self.name = name
         self.state = state
         self.memory = memory
-        self.step_limit = step_limit
+        self.action_budget = action_budget
 
     def record(self, action, verdict=None, note=""):
         _record(self.memory, self.name, action, verdict=verdict, note=note)
 
     def remaining(self):
-        remaining = budget_left(self.robo, self.step_limit, self.state["grip"])
+        remaining = budget_left(self.robo, self.action_budget, self.state["grip"])
         self.state["budget_unknown"] = remaining is None
         return remaining
 
@@ -325,11 +325,11 @@ def _probe_grasp(stage, held, det, cal, yaw, close, keep, expected, tolerance, m
 
     robo = stage.robo
     native = _native_probe_backend(robo)
-    limit = stage.step_limit
+    limit = stage.action_budget
 
     def remaining():
         nonlocal limit
-        for key in ("step_limit", "max_actions", "limit"):
+        for key in ("max_actions", "limit"):
             reported = read_field(stage.state["grip"], key)
             if reported is not None:
                 limit = reported if limit is None else min(limit, reported)
@@ -340,10 +340,12 @@ def _probe_grasp(stage, held, det, cal, yaw, close, keep, expected, tolerance, m
 
     def fits(cost):
         left = remaining()
-        return left is not None and left >= min_budget + cost
+        if left is None:
+            return native is not None
+        return left >= min_budget + cost
 
     left = remaining()
-    if left is None or left <= min_budget + 8:
+    if (left is None and native is None) or (left is not None and left <= min_budget + 8):
         return held, None
 
     caps = getattr(robo, "grasp_probe_action_bounds", None)
@@ -449,7 +451,7 @@ def acquire(
     path="auto",
     approach_pitch=90.0,
     memory=None,
-    step_limit=None,
+    action_budget=None,
     close_cmd=None,
     keep_cmd=None,
     top_grasp_options=None,
@@ -479,7 +481,7 @@ def acquire(
             raise ValueError("guarded devices require the device's close and keep commands")
 
     state = {"arm": arm, "det": None, "grip": None, "width_m": None, "budget_unknown": False}
-    stage = _Stage(robo, "acquire", state, memory, step_limit)
+    stage = _Stage(robo, "acquire", state, memory, action_budget)
     stop = stage.stop()
     if stop is not None:
         return _failed("acquire_stopped", stop), state
@@ -579,7 +581,7 @@ def transfer(
     path="auto",
     approach_pitch=90.0,
     memory=None,
-    step_limit=None,
+    action_budget=None,
     grip_result=None,
     keep_cmd=None,
     open_cmd=None,
@@ -594,7 +596,7 @@ def transfer(
     from ..runtime.guards import guard_evidence, placement_guard_for
 
     state = {"arm": arm, "grip": grip_result, "budget_unknown": False}
-    stage = _Stage(robo, "transfer", state, memory, step_limit)
+    stage = _Stage(robo, "transfer", state, memory, action_budget)
     guard = placement_guard_for(robo)
     device_keep, device_open = getattr(robo, "KEEP", 0), getattr(robo, "OPEN", -1)
     keep = device_keep if keep_cmd is None else keep_cmd
@@ -748,7 +750,7 @@ def pick_and_place(
     path="auto",
     approach_pitch=90.0,
     min_budget=12,
-    step_limit=None,
+    action_budget=None,
     *,
     support_prompt=None,
     floor_prompt=None,
@@ -777,7 +779,7 @@ def pick_and_place(
             path=path,
             approach_pitch=approach_pitch,
             memory=mem,
-            step_limit=step_limit,
+            action_budget=action_budget,
             min_budget=min_budget,
         )
         empty_close = state.get("empty_close", False)
@@ -803,7 +805,7 @@ def pick_and_place(
                 path=path,
                 approach_pitch=state["pitch"],
                 memory=mem,
-                step_limit=step_limit,
+                action_budget=action_budget,
                 grip_result=state["grip"],
                 object_prompt=obj_prompt,
                 support_prompt=support_prompt,
@@ -843,7 +845,7 @@ def pick_and_place(
         camera = next(iter(verify_cams if "place" in log else cameras), "cam_head")
         cause = _cause(last.reason)
         outcome = recover(
-            robo, cause, budget_left(robo, step_limit, state["grip"]), min_budget, camera
+            robo, cause, budget_left(robo, action_budget, state["grip"]), min_budget, camera
         )
         log["recover"] = outcome.action
         _record(mem, "recover", outcome.action, note=f"cause={cause} {outcome.detail}")

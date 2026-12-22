@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import math
 import zlib
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -39,12 +39,12 @@ GRIP_STILL = 0.004
 GRIP_MAX_ACTIONS = 10
 #: Largest joint change commanded in one action of a joint-space swing (radians).
 JOINT_STEP_RAD = 0.15
-#: A pose the IK misses by no more than this is taken (the closest one), with a note: in the
-#: first sweep 11 of 17 refused targets were within 2 cm and 7 degrees of a reachable pose.
+#: Nearest reachable IK fallback tolerances when an exact solution is unavailable
+#: (inherited upstream defaults).
 NEAR_M = 0.02
 NEAR_DEG = 8.0
-#: ``home`` first lifts a grasp point lower than this straight up (by up to HOME_LIFT_M) so the
-#: swing back does not sweep across the table: one swing knocked a placed board off.
+#: ``home`` first lifts a grasp point lower than this straight up (by up to HOME_LIFT_M)
+#: for table clearance before returning to startup joints (inherited upstream defaults).
 HOME_LIFT_BELOW = 1.0
 HOME_LIFT_M = 0.06
 #: ``locate`` measures a footprint on a grid this fine (metres), one point per occupied cell:
@@ -210,9 +210,8 @@ def _keep(primitives: Any, state: dict[str, Any], arm: str) -> float:
     """The opening to command for a gripper that keeps what it has.
 
     The last command again, not the measured opening: commanding the opening a held object
-    leaves takes the squeeze off (a held object was lost after the OTHER arm's motions 9.6 % of
-    the time, after its own 6.1 %).  Unless the gripper is no longer where that command put it
-    further -> follow it.
+    leaves relaxes the squeeze (inherited upstream grip-hold behavior).  Unless the gripper is
+    no longer where that command put it -> follow it.
     """
 
     measured = _opening(state, arm)
@@ -226,11 +225,11 @@ def _keep(primitives: Any, state: dict[str, Any], arm: str) -> float:
     return 0.0 if measured < last else measured
 
 
-def _spent(status: dict[str, Any]) -> bool:
-    try:
-        return int(status.get("step", 0)) >= int(status.get("step_limit", 1 << 30))
-    except (TypeError, ValueError):
-        return False
+def _ended(primitives: Any, status: Mapping[str, Any] | None = None) -> bool:
+    if isinstance(status, Mapping) and status.get("over"):
+        return True
+    over = getattr(primitives.env, "episode_over", None)
+    return bool(callable(over) and over())
 
 
 def _tcp(arm: str, q: Sequence[float]) -> list[float]:
@@ -479,10 +478,8 @@ def move_pose(
     steps = 0
     get_status = getattr(primitives.env, "get_status", None)
     status: dict[str, Any] = get_status() if callable(get_status) else {}
-    over = getattr(primitives.env, "episode_over", None)
-
     def ended() -> bool:
-        return bool(_spent(status) or status.get("over") or (callable(over) and over()))
+        return _ended(primitives, status)
 
     for way in ways:
         if ended():
@@ -569,7 +566,7 @@ def grip(
         if steps >= 2 and abs(now - last) < GRIP_STILL:
             break
         last = now
-        if _spent(status):
+        if _ended(primitives, status):
             break
     measured = _opening(state, arm)
     closing = command == 0.0
@@ -585,7 +582,7 @@ def grip(
         "release_state": "not_requested" if closing else "unverified",
         "width_m": round(width, 4) if closing else None,
         "steps_used": steps,
-        "status": {k: status[k] for k in ("step", "step_limit") if k in status},
+        "status": {k: status[k] for k in ("step",) if k in status},
     }
 
 
@@ -603,9 +600,9 @@ def home(
     goes straight up by HOME_LIFT_M (or less, where the line ends sooner), orientation kept.
 
     The same joint action as ``move_pose``, the other arm held where it is and each gripper
-    commanded its measured opening, with the joint target given instead of solved for.  The
-    simulator moves a joint about 0.2 rad in one action: a return from a short reach took 5,
-    and of 135 returns in one sweep half were still under way after 10 (the limit then).
+    commanded its measured opening, with the joint target given instead of solved for.  Each
+    joint moves at most ~0.2 rad per native action; ``HOME_MAX_ACTIONS`` is the inherited
+    upstream default swing budget.
     """
 
     if arm not in (*ARMS, "both"):
@@ -641,15 +638,15 @@ def home(
                     primitives._check_cancelled()
                     state, status = _act(primitives, state, {name: way}, {})
                     steps_used += 1
-                    if _spent(status):
+                    if _ended(primitives, status):
                         break
                 lifted[name] = round(dz, 3)
                 break
-        if _spent(status):
+        if _ended(primitives, status):
             break
     error = error_of(state)
     swing = 0
-    while error > tol and swing < max_steps and not _spent(status):
+    while error > tol and swing < max_steps and not _ended(primitives, status):
         primitives._check_cancelled()
         state, status = _act(primitives, state, {name: start_joints[name] for name in arms}, {})
         steps_used += 1

@@ -141,7 +141,8 @@ def test_one_codex_process_uses_one_mcp_session_and_shared_cells(monkeypatch, tm
                 with Image.open(BytesIO(base64.b64decode(result[1]["data"]))) as image:
                     assert image.getpixel((0, 0)) == (1, 1, 1)
                 result = await call("python", code="print(counter + 1)")
-                assert result[0]["text"].startswith("42\nCell budget exhausted.")
+                assert result[0]["text"].splitlines()[0] == "42"
+                assert "Cell budget exhausted." in result[0]["text"]
                 result = await call("python", code="raise ValueError('should not execute')")
                 assert "Cell budget exhausted" in result[0]["text"]
                 await call("finish", status="success", summary="Observed the scene.")
@@ -220,7 +221,7 @@ def test_mid_episode_codex_transient_block_resumes_preserving_repl_state(monkeyp
 
         def get_obs(self):
             obs = super().get_obs()
-            obs["additional_info"] = {"longmech": {"step": 0, "step_limit": 200}}
+            obs["additional_info"] = {"longmech": {"step": 0}}
             return obs
 
         def episode_over(self) -> bool:

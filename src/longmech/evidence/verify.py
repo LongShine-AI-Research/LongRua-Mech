@@ -158,12 +158,14 @@ def verify_placement(
     )
 
 
-def budget_left(robo: Any, step_limit: int | None = None, grip_result: Any = None) -> int | None:
-    """Count remaining native actions if both a limit and a counter were reported."""
+def budget_left(
+    robo: Any, action_budget: int | None = None, grip_result: Any = None,
+) -> int | None:
+    """Count remaining actions against an explicit caller budget if reported."""
 
-    limit = step_limit
+    limit = action_budget
     if limit is None:
-        for name in ("step_limit", "max_actions", "limit"):
+        for name in ("max_actions", "limit"):
             limit = read_field(grip_result, name)
             if limit is not None:
                 break

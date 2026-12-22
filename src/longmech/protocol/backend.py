@@ -38,9 +38,6 @@ class Backend(ABC):
     def env_steps(self) -> int | None:
         return None
 
-    def step_limit(self) -> int | None:
-        return None
-
     def cancel(self) -> None:
         """Stop any further motion in this episode."""
         return None

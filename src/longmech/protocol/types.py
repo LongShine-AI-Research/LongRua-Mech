@@ -25,7 +25,7 @@ CAMERA_MATRICES = {
     "extrinsic_matrix": (4, (4,)),
     "extrinsics_matrix": (4, (4,)),
 }
-RECEIPT_FIELDS = ("step", "step_limit", "pictures_behind")
+RECEIPT_FIELDS = ("step", "pictures_behind")
 
 
 def _mapping(value: Any) -> Mapping:

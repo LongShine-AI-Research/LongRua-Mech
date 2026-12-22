@@ -19,10 +19,10 @@ PAD_HALF_LENGTH_M = 0.021
 class SlabPlant:
     KEEP, CLOSE, OPEN = 0, 1, -1
 
-    def __init__(self, thickness_m, step_limit, *, move_cost=1, grip_cost=1):
+    def __init__(self, thickness_m, action_budget, *, move_cost=1, grip_cost=1):
         self.thickness = thickness_m
         self.step = 0
-        self.limit = step_limit
+        self.limit = action_budget
         self.grasp_probe_action_bounds = (move_cost, grip_cost)
         self.moves = []
         self.closes = []
@@ -67,7 +67,7 @@ class SlabPlant:
         if cmd == self.OPEN:
             self.holding, self.is_open = False, True
             self.opened_count += 1
-            return {"holding": None, "step_limit": self.limit}
+            return {"holding": None, "max_actions": self.limit}
         assert cmd == self.CLOSE and self.is_open
         self.is_open = False
         pitch = math.radians(self.pitch)
@@ -80,7 +80,7 @@ class SlabPlant:
         )
         width = SLAB_WIDTH if self.holding else 0.0
         self.closes.append((self.holding, width))
-        return {"holding": self.holding, "width_m": width, "step_limit": self.limit}
+        return {"holding": self.holding, "width_m": width, "max_actions": self.limit}
 
     def state(self):
         opening = (SLAB_WIDTH - 0.0023) / 0.1091 if self.holding else float(self.is_open)

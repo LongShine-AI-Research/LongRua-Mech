@@ -77,9 +77,9 @@ CELL_PACING_DIRECTIVE = """## Cell pacing and visual gates
   `reached` and `steps_used`. Do not skip close wrist/head visual verification
   before closing the fingers on tight, tilted, or deformable targets, after
   lifting to confirm grasp, or after release to confirm settlement.
-- When remaining native actions fall below `max(50, 18% of step_limit)`,
-  consolidate free-space transit, release, and `robo.home(...)` so at least 25
-  actions remain for homing.
+- Keep free-space transit concise and avoid redundant motions; if the Detail
+  Description requires homing, complete `robo.home(...)` before ending the
+  episode.
 """
 
 PRECONDITIONED_SPINE_DIRECTIVE = """## What to do first

@@ -579,7 +579,7 @@ def test_route_a_support_witness_flat_pad_container_and_wrist_rotation(monkeypat
                 "extra_info": {"detailed_instruction": "Test workspace."},
                 "state": self.state,
                 "vision": {"cam_head": {"color": np.zeros((480, 640, 3), dtype=np.uint8)}},
-                "additional_info": {"longmech": {"step": len(self.actions), "step_limit": 400}},
+                "additional_info": {"longmech": {"step": len(self.actions)}},
             }
 
         def step(self, action):
@@ -733,21 +733,21 @@ def test_route_a_support_witness_flat_pad_container_and_wrist_rotation(monkeypat
     assert backend.last_release_decision("right")["status"] == "pass"
 
 
-def test_serve_clamps_budget_to_preserve_episode_home_reserve(monkeypatch, tmp_path):
+def test_serve_uses_contract_budget_without_reading_episode_step_limit(monkeypatch, tmp_path):
     import json
 
     monkeypatch.setenv("LONGMECH_RESULT_DIR", str(tmp_path))
 
     class LimitedStatusDevice(JointDevice):
-        def __init__(self, step: int, limit: int) -> None:
-            super().__init__(stop_after=limit, blocked=False)
+        def __init__(self, step: int, horizon: int) -> None:
+            super().__init__(stop_after=horizon, blocked=False)
             self.step_count = step
-            self.limit = limit
+            self.horizon = horizon
 
         def get_obs(self):
             obs = super().get_obs()
             obs["additional_info"] = {
-                "longmech": {"step": self.step_count, "step_limit": self.limit}
+                "longmech": {"step": self.step_count, "step_limit": self.horizon}
             }
             return obs
 
@@ -755,30 +755,27 @@ def test_serve_clamps_budget_to_preserve_episode_home_reserve(monkeypatch, tmp_p
             obs, reward, done, info = super().step(action)
             self.step_count += 1
             obs["additional_info"] = {
-                "longmech": {"step": self.step_count, "step_limit": self.limit}
+                "longmech": {"step": self.step_count, "step_limit": self.horizon}
             }
             return obs, reward, done, info
 
-    for start_step, expected_max in ((350, 25), (370, 5), (372, 4), (380, 4)):
-        dev = LimitedStatusDevice(step=start_step, limit=400)
-        robot = RoboDojoRobot(NativeBackend(dev, enable_refinement=False))
-        res = robot.serve(
-            "insert",
-            target(),
-            axis=(0, 1, 0),
-            depth_m=0.04,
-            tol_m=0.002,
-            sigma_m=0.004,
-            arm="right",
-            search="spiral",
-            verify="pull",
-            max_steps=80,
-        )
-        logged = json.loads((tmp_path / "serve.jsonl").read_text(encoding="utf-8").splitlines()[-1])
-        assert logged["params"]["max_steps"] == expected_max
-        assert 3 <= res["steps_used"] <= expected_max
-        if 400 - start_step >= 30:
-            assert 400 - dev.step_count >= 25
+    dev = LimitedStatusDevice(step=370, horizon=400)
+    robot = RoboDojoRobot(NativeBackend(dev, enable_refinement=False))
+    res = robot.serve(
+        "insert",
+        target(),
+        axis=(0, 1, 0),
+        depth_m=0.04,
+        tol_m=0.002,
+        sigma_m=0.004,
+        arm="right",
+        search="spiral",
+        verify="pull",
+        max_steps=16,
+    )
+    logged = json.loads((tmp_path / "serve.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    assert logged["params"]["max_steps"] == 16
+    assert 3 <= res["steps_used"] <= 16
 
 
 def test_serve_logs_axial_shadow_to_jsonl_without_exposing_to_policy(monkeypatch, tmp_path):

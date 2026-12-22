@@ -131,12 +131,10 @@ class _DeviceView:
 
     def episode_over(self) -> bool:
         over = getattr(self.device, "episode_over", None)
-        status = self.get_status()
         return (
             self.ended
             or self.cancelled.is_set()
             or bool(callable(over) and over())
-            or status["step"] >= status.get("step_limit", math.inf)
         )
 
     def step(self, action: dict[str, Any]) -> tuple[dict[str, Any], float, bool, dict]:
@@ -1477,9 +1475,6 @@ class NativeBackend(Backend):
         dispatched = getattr(self._env.device, "dispatched_steps", None)
         return max(self._env.count, self._env.get_status()["step"],
                    dispatched() if callable(dispatched) else 0)
-
-    def step_limit(self) -> int | None:
-        return self._env.get_status().get("step_limit")
 
     def cancel(self) -> None:
         self._cancelled.set()

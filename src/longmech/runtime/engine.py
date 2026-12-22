@@ -271,7 +271,7 @@ class EpisodeEngine:
                     refinement_summary = None
                     if not callable(backend):
                         env_steps = backend.env_steps()
-                        ledger.update_budget(env_steps, backend.step_limit())
+                        ledger.update_budget(env_steps)
                         ref_fn = getattr(backend, "refinement_summary", None)
                         if callable(ref_fn):
                             refinement_summary = ref_fn()
@@ -394,32 +394,24 @@ class EpisodeEngine:
                 if config.feedback == "state":
                     text += f"\n{robot.state()}"
                 if not backend.episode_over():
-                    step_lim = backend.step_limit()
                     used_steps = backend.env_steps()
-                    if (
-                        isinstance(step_lim, int)
-                        and not isinstance(step_lim, bool)
-                        and step_lim > 0
-                        and isinstance(used_steps, int)
-                        and not isinstance(used_steps, bool)
-                    ):
-                        rem_steps = max(0, step_lim - used_steps)
-                        rem_time = max(0.0, deadline - monotonic())
-                        footer = (
-                            f"[budget: step {used_steps}/{step_lim} ({rem_steps} left), "
-                            f"cell {cell_calls}/{config.max_turns}]"
+                    step_part = (
+                        f"step {used_steps}, "
+                        if isinstance(used_steps, int) and not isinstance(used_steps, bool)
+                        else ""
+                    )
+                    rem_time = max(0.0, deadline - monotonic())
+                    footer = f"[budget: {step_part}cell {cell_calls}/{config.max_turns}]"
+                    low_time = config.budget_s >= 600.0 and rem_time < 0.20 * config.budget_s
+                    if low_time:
+                        hint = (
+                            "prioritize essential actions and complete any requested home()"
+                            if config.stepwise
+                            else "consolidate free-space transit and complete any requested "
+                            "home()"
                         )
-                        low_steps = rem_steps <= max(50, int(0.18 * step_lim))
-                        low_time = config.budget_s >= 600.0 and rem_time < 0.20 * config.budget_s
-                        if low_steps or low_time:
-                            hint = (
-                                "prioritize essential actions and reserve >=25 steps for home()"
-                                if config.stepwise
-                                else "consolidate free-space transit and reserve >=25 steps "
-                                "for home()"
-                            )
-                            footer += f" — low budget: {hint}"
-                        text += f"\n{footer}"
+                        footer += f" — low time budget: {hint}"
+                    text += f"\n{footer}"
                 requested = tuple(robot.take_images()) + tuple(displayed)
                 images = () if config.images == "none" else requested[:8]
                 if config.images == "always" and not backend.episode_over():
@@ -481,15 +473,10 @@ class EpisodeEngine:
                             except Exception:
                                 run_images = initial_images
                         rem_cells = max(0, config.max_turns - cell_calls)
-                        step_lim = backend.step_limit()
                         used_steps = backend.env_steps()
                         step_info = (
-                            f"Native action budget: {used_steps}/{step_lim} used."
-                            if isinstance(step_lim, int)
-                            and not isinstance(step_lim, bool)
-                            and step_lim > 0
-                            and isinstance(used_steps, int)
-                            and not isinstance(used_steps, bool)
+                            f"Native actions executed so far: {used_steps}."
+                            if isinstance(used_steps, int) and not isinstance(used_steps, bool)
                             else ""
                         )
                         cause_desc = (

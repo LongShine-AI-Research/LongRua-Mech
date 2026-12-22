@@ -182,7 +182,8 @@ def test_budget_counts_real_actions_and_never_restores_spent_steps():
 
     robo = SimpleNamespace(state=lambda: {"step": 30, "truncated": True})
     assert budget_left(robo, grip_result={"max_actions": 50}) == 20
-    assert budget_left(robo, step_limit=29) == 0
+    assert budget_left(robo, grip_result={"step_limit": 50}) is None
+    assert budget_left(robo, action_budget=29) == 0
     assert budget_left(robo) is None
     budget = Budget(limit=7)
     assert spent(budget, 5) == 5 and budget.remaining == 2

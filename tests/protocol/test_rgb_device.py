@@ -82,7 +82,6 @@ def test_robot_custody_tracks_motion_contact_missed_grasps_and_reserves(monkeypa
         def get_obs(self):
             obs = super().get_obs()
             obs["state"]["left_ee_joint_state"] = [self.opening]
-            obs["additional_info"]["longmech"]["step_limit"] = 12
             return obs
 
         def step(self, action):
@@ -136,10 +135,12 @@ def test_robot_custody_tracks_motion_contact_missed_grasps_and_reserves(monkeypa
         (0, True, 1), (0, True, 1), (1, True, 3), (3, True, 6), (6, False, None),
     ]
     budget = summary["step_budget"]
-    assert (budget["env_steps"], budget["limit"], budget["remaining"]) == (5, 12, 7)
+    assert budget["env_steps"] == 5
+    assert "limit" not in budget and "remaining" not in budget
     carry = budget["phases"][-1]
     assert carry["phase"] == "carry" and carry["reserve_steps"] == 10
-    assert (carry["remaining_before"], carry["below_reserve"]) == (10, False)
-    assert (carry["remaining_after"], carry["below_reserve_after"]) == (7, True)
+    assert carry["steps_used"] == 3
+    assert "remaining_before" not in carry and "below_reserve" not in carry
+    assert "remaining_after" not in carry and "below_reserve_after" not in carry
     summary["sightings"].clear()
     assert robot.custody_summary()["sightings"]

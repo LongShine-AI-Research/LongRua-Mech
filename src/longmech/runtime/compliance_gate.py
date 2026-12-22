@@ -32,6 +32,15 @@ _SCHEDULING = frozenset({
     "action_case_id", "trial_id", "case_id", "repeat_index",
 })
 _OUTCOME_HOOKS = frozenset({"trial_end", "on_trial_end", "_judge_as_it_stands"})
+_FORBIDDEN_EVALUATOR_BUDGET = frozenset({
+    "step_lim", "step_limit", "episode_step_limit", "remaining_episode_steps",
+    "take_action_cnt", "episode_step",
+})
+_FORBIDDEN_EVALUATOR_BUDGET_RE = re.compile(
+    r"\b(?:step_lim|step_limit|episode_step_limit|remaining_episode_steps"
+    r"|take_action_cnt|episode_step)\b",
+    re.I,
+)
 _TOLERANCE = re.compile(
     r"\b0\.150*[\s-]*(?:m\b|met(?:re|er)s?\b)|\b15[\s-]*cm\b"
     r"|\b20(?:\.0+)?[\s-]*(?:°|deg(?:ree)?s?\b|mm\b)"
@@ -173,6 +182,9 @@ def inspect_source(
             add(number, f"hardcoded RoboDojo task identifier {match.group()!r}")
     if not is_policy:
         return violations
+    for number, line in enumerate(lines, 1):
+        if match := _FORBIDDEN_EVALUATOR_BUDGET_RE.search(line):
+            add(number, f"forbidden evaluator step limit reference {match.group()!r}")
     if path.suffix in {".md", ".txt"} and path.parts[2:3] == ("agent",):
         for match in _TOLERANCE.finditer(text):
             add(text.count("\n", 0, match.start()) + 1,
@@ -194,6 +206,8 @@ def inspect_source(
             add(line, "scheduling metadata in policy code")
         if identifiers & _OUTCOME_HOOKS or _mutates_outcome(node):
             add(line, "evaluator outcome crossing or mutation")
+        if identifiers & _FORBIDDEN_EVALUATOR_BUDGET:
+            add(line, "forbidden evaluator step limit in policy code")
         if path != Path("src/longmech/cli.py") and _imports_evaluator(node):
             add(line, "policy imports evaluator or scheduler code")
         if prompt_material and isinstance(node, ast.Constant) and isinstance(node.value, str):

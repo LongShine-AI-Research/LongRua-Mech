@@ -79,7 +79,7 @@ class Device:
             holding=self.holding,
             width_m=0.03 if self.holding else 0.08,
             opening=0.3 if self.holding else 1.0,
-            step_limit=self.limit,
+            max_actions=self.limit,
         )
 
     def state(self):
@@ -121,7 +121,7 @@ def test_collision_retry_uses_a_different_angle(height, pitch, kind):
 
 def test_pick_and_place_with_an_exhausted_budget_does_not_move():
     robo = Device()
-    verdict = pick_and_place(robo, ["part"], (0.1, 0), CAL, step_limit=0)
+    verdict = pick_and_place(robo, ["part"], (0.1, 0), CAL, action_budget=0)
     assert not verdict.placed
     assert robo.moves == [] and not robo.opened
 
@@ -197,7 +197,7 @@ def test_empty_close_recovery_through_the_native_robot_preserves_action_reserve(
         def get_obs(self):
             return {
                 "state": self.state,
-                "additional_info": {"longmech": {"step": self.actions, "step_limit": self.limit}},
+                "additional_info": {"longmech": {"step": self.actions}},
             }
 
         def step(self, action):
@@ -259,7 +259,7 @@ def test_transfer_surfaces_advisory_guard_decisions_when_enforce_false():
         def get_obs(self):
             return {
                 "state": self.state,
-                "additional_info": {"longmech": {"step": self.actions, "step_limit": 80}},
+                "additional_info": {"longmech": {"step": self.actions}},
             }
 
         def step(self, action):
@@ -319,7 +319,7 @@ def test_pick_and_place_bare_tabletop_and_advisory_retries_under_host_guards(mon
             return {
                 "state": self.state,
                 "vision": {"cam_head": {"color": kin.np.zeros((4, 4, 3), dtype=kin.np.uint8)}},
-                "additional_info": {"longmech": {"step": self.actions, "step_limit": 120}},
+                "additional_info": {"longmech": {"step": self.actions}},
             }
 
         def step(self, action):
@@ -495,7 +495,7 @@ def test_elevated_sam3_stacking_multi_object_refs_unstack_and_tall_bottle(monkey
             return {
                 "state": self.state,
                 "vision": {"cam_head": {"color": kin.np.zeros((480, 640, 3), dtype=kin.np.uint8)}},
-                "additional_info": {"longmech": {"step": self.actions, "step_limit": 240}},
+                "additional_info": {"longmech": {"step": self.actions}},
             }
 
         def step(self, action):

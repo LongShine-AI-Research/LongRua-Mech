@@ -298,7 +298,7 @@ def test_model_reset_discards_query_height_and_custody_state(monkeypatch, tmp_pa
 assert robo.locate("visible part").same_centroid_queries == ()
 assert robo.locate("upright part").same_centroid_queries == ("visible part", "upright part")
 ```'''
-            assert messages[-1].text == "Cell complete."
+            assert messages[-1].text.splitlines()[0] == "Cell complete."
             return '{"finish":"Observed the object."}'
 
     monkeypatch.setattr(engine, "RoboDojoRobot", InstrumentedRobot)
@@ -595,9 +595,9 @@ def test_fixed_prompt_prefix_across_all_54_scored_ledgers():
         detail = f"Official instruction fixture for ledger {index}."
         desk = Desk(detail, task_name=ledger, task_id=index, eval_seed=index, layout=index + 100)
         desk.step_lim = 400
-        wire = policy_observation(desk.get_obs(), action_receipt(desk, step=0, pictures_behind=0))
+        wire = policy_observation(desk.get_obs(), action_receipt(step=0, pictures_behind=0))
         assert wire["additional_info"]["longmech"] == {
-            "step": 0, "step_limit": 400, "pictures_behind": 0,
+            "step": 0, "pictures_behind": 0,
         }
         assert {"task_name", "task_id", "eval_seed", "layout"}.isdisjoint(wire)
         desk.get_obs = lambda wire=wire: wire
@@ -606,28 +606,43 @@ def test_fixed_prompt_prefix_across_all_54_scored_ledgers():
         rendered = build_prompt(
             backend.observation().spec, robot, robot.POLICY_MEMBERS, spine=spine,
         )
+        assert "step_limit" not in rendered and "step_lim" not in rendered
         prefix, separator, actual = rendered.encode().partition(b"## Detail Description\n")
         assert separator and actual == detail.encode()
         prefixes.add(prefix)
     assert len(prefixes) == 1
 
 
-def test_step_limit_is_read_from_the_live_evaluator_without_a_task_lookup():
+def test_step_limit_is_never_read_or_forwarded_from_evaluator():
     from longmech.protocol.robodojo.xpolicylab_robodojo import action_receipt, policy_observation
+    from longmech.runtime.compliance_gate import inspect_source
 
     for ledger in ("plug_in_charger", "unfamiliar_task"):
         desk = Desk(task_name=ledger)
-        for limit in (17, 65, 0, None, True, "50", -1):
-            desk.step_lim = limit
-            obs = policy_observation(
-                desk.get_obs() | {"additional_info": {"longmech": {"step_limit": 999}}},
-                action_receipt(desk, step=0, pictures_behind=0),
-            )
-            receipt = obs["additional_info"]["longmech"]
-            if type(limit) is int and limit >= 0:
-                assert receipt["step_limit"] == limit
-            else:
-                assert "step_limit" not in receipt
+        desk.step_lim = 400
+        obs = policy_observation(
+            desk.get_obs() | {"additional_info": {"longmech": {"step_limit": 999}}},
+            action_receipt(step=0, pictures_behind=0),
+        )
+        receipt = obs["additional_info"]["longmech"]
+        assert receipt == {"step": 0, "pictures_behind": 0}
+        assert "step_limit" not in receipt
+
+    for forbidden in (
+        "limit = env.step_lim\n",
+        "limit = env.episode_step_limit\n",
+        "cfg = {'step_limit': 400}\n",
+        "rem = backend.remaining_episode_steps()\n",
+        "cnt = env.take_action_cnt\n",
+        "step = env.episode_step\n",
+    ):
+        assert inspect_source(Path("src/longmech/protocol/demo.py"), forbidden)
+    assert inspect_source(
+        Path("integrations/xpolicylab/LongMech/deploy.py"), "n = TASK_ENV.step_lim\n"
+    )
+    assert inspect_source(
+        Path("src/longmech/agent/prompts/operating_manual.md"), "Reserve before step_limit.\n"
+    )
 
 
 def test_repository_contains_no_machine_ids_or_personal_paths():

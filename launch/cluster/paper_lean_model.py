@@ -42,8 +42,6 @@ class _ReceiptBridge(Bridge):
     def update_obs(self, raw: Mapping[str, Any]) -> None:
         obs = ObservationEnvelope.from_raw(raw).to_wire()
         receipt = obs["additional_info"]["longmech"]
-        if "step_limit" not in receipt:
-            raise ValueError("the evaluator did not supply an action budget")
         obs["additional_info"] = {STATUS_KEY: receipt}
         # Mirror the whitelisted detailed_instruction to top-level instruction for unmodified
         # public PyRUA-Lean (3cb319e), which reads obs["instruction"] when building TaskCard.

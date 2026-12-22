@@ -71,10 +71,10 @@ The official Detail Description governs the requested scene and terminal state.
   preserving the grippers. The initial lift, when available, precedes a joint
   swing. Check clearance and verify the returned state against the requested
   terminal arm and gripper state in the official Detail Description.
-- Native actions consume the episode's action budget. `steps_used` reports
-  the cost of a call. `Gripper.step` and `Gripper.step_limit` report the known
-  budget position. Reserve actions for release, withdrawal, and verification.
-  `truncated` means the action port has ended.
+- Native actions advance the episode. `steps_used` reports the cost of a call,
+  and `Gripper.step` reports the cumulative native actions executed so far.
+  Keep trajectories concise so release, withdrawal, and verification complete
+  cleanly. `truncated` means the action port has ended.
 
 ## Gripper and contact
 
@@ -139,8 +139,8 @@ The official Detail Description governs the requested scene and terminal state.
 - If closing on a thin or compact part yields `holding=False` or slips twice at
   a similar pose, do not repeat the same pinch; inspect from a close wrist
   view, re-check support height, or change jaw heading, pitch, or arm.
-- Reserve at least 25 native actions before `step_limit` so `robo.home(...)`
-  completes before `truncated` closes the action port.
+- Avoid unnecessary detours so any required `robo.home(...)` completes before
+  `truncated` closes the action port.
 
 ## Verify and recover
 

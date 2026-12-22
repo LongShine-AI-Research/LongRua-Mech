@@ -22,11 +22,5 @@ def policy_observation(
     return observation.to_wire()
 
 
-def action_receipt(env: Any, *, step: int, pictures_behind: int) -> dict[str, int]:
-    raw = {"step": step, "pictures_behind": pictures_behind}
-    for name in ("step_lim", "episode_step_limit"):
-        limit = getattr(env, name, None)
-        if "step_limit" in (limits := sanitize_receipt({"step_limit": limit})):
-            raw.update(limits)
-            break
-    return sanitize_receipt(raw)
+def action_receipt(*, step: int, pictures_behind: int) -> dict[str, int]:
+    return sanitize_receipt({"step": step, "pictures_behind": pictures_behind})
