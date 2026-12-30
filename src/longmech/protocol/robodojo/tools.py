@@ -518,8 +518,6 @@ def move_pose(
         dist_to_target_m=round(dist, 4) if position_tolerance_m is None else dist,
         orientation_error_deg=round(turn, 1),
         reached=bool(dist <= tolerance and turn <= ARRIVE_DEG),
-        path=taken,
-        note=note,
         steps_used=steps,
         ik_error=None,
     )
@@ -529,88 +527,6 @@ def move_pose(
     lag_m = float(np.linalg.norm(np.asarray(kin.tcp(kin.fk(arm, q_now))) - planned))
     if lag_m > 0.005 and not ended():
         result["blocked"] = "the arm stopped short of the planned pose: something is in the way"
-    return result
-
-
-def preview_move(
-    primitives: Any,
-    start_joints: dict[str, list[float]],
-    xyz: Sequence[float],
-    arm: str = "right",
-    pitch: float | None = None,
-    yaw: float | None = None,
-    roll: float | None = None,
-    path: str = "auto",
-) -> dict[str, Any]:
-    """Kinematic dry-run for ``move_pose`` consuming zero native actions."""
-
-    if arm not in ARMS:
-        return {"error": "arm must be 'left' or 'right'"}
-    if path not in ("auto", "line", "joint"):
-        return {"error": "path must be 'auto', 'line' or 'joint'"}
-    try:
-        xyz = [float(v) for v in xyz]
-    except (TypeError, ValueError):
-        return {"error": "xyz must be three numbers"}
-    if len(xyz) != 3 or not all(math.isfinite(v) for v in xyz):
-        return {"error": "xyz must be three finite numbers"}
-    for name, val in (("pitch", pitch), ("yaw", yaw), ("roll", roll)):
-        if val is not None:
-            try:
-                num = float(val)
-            except (TypeError, ValueError):
-                return {"error": f"{name} must be a finite number"}
-            if not math.isfinite(num):
-                return {"error": f"{name} must be a finite number"}
-    state = _obs(primitives)["state"]
-    q = _joints(state, arm)
-    target, want = _target(arm, q, xyz, pitch, yaw, roll)
-    flipped, _ = _target(arm, q, xyz, want[0], want[1], want[2] + 180.0)
-    empty = _opening(state, arm) >= OPEN_FOR_HALF_TURN
-    options = []
-    first_why: str | None = None
-    for t in (target, flipped) if empty else (target,):
-        ways, taken, why, note = _plan(arm, q, t, path, start_joints)
-        if why is None:
-            travel = float(np.sum(np.abs(np.asarray(ways[-1]) - np.asarray(q))))
-            options.append((note is not None, travel, ways, taken, note))
-        elif first_why is None or first_why.startswith("out of reach"):
-            first_why = why
-    result: dict[str, Any] = {
-        "arm": arm,
-        "target_xyz": [round(v, 4) for v in xyz],
-        "target_angles": {
-            "pitch": round(want[0], 1),
-            "yaw": round(want[1], 1),
-            "roll": round(want[2], 1),
-        },
-        "reachable": False,
-        "path": None,
-        "steps_est": 0,
-        "ik_error": None,
-        "note": None,
-        "alternatives": [],
-    }
-    if not options:
-        alts: list[str] = []
-        if first_why and first_why.startswith("out of reach"):
-            alts = _alternatives(arm, q, xyz, want, start_joints)
-            first_why += (
-                "; reachable instead: " + ", or ".join(alts)
-                if alts
-                else "; nothing close is reachable either: use the other arm or move the object"
-            )
-        result.update(ik_error=first_why, alternatives=alts)
-        return result
-    _near, _travel, ways, taken, note = min(options, key=lambda o: (o[0], o[1]))
-    result.update(
-        reachable=True,
-        path=taken,
-        steps_est=len(ways),
-        ik_error=None,
-        note=note,
-        alternatives=[],
-    )
     return result
 
 

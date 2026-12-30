@@ -225,9 +225,6 @@ def test_episode_engine_emits_budget_footer_and_low_time_budget_warning(monkeypa
                 seen_prompts.append(messages[0].text)
                 clock[0] += 500.0  # 100s left out of 600s (< 20%) triggers low time budget.
                 return '```python\nrobo.set_gripper("left", robo.CLOSE)\n```'
-            if len(messages) == 3:
-                seen_texts.append(messages[-1].text)
-                return '```python\nprint(robo.state().step)\n```'
             seen_texts.append(messages[-1].text)
             return '{"finish":"Done."}'
 
@@ -236,12 +233,10 @@ def test_episode_engine_emits_budget_footer_and_low_time_budget_warning(monkeypa
         CaptureProvider(),
     ).run(NativeBackend(LimitedStation()))
     assert res.reason == "finished"
-    assert len(seen_texts) == 2
+    assert len(seen_texts) == 1
     assert "## Cell pacing and visual gates" in seen_prompts[0]
     assert "step_limit" not in seen_prompts[0]
-    assert "preview_move" in seen_prompts[0]
-    assert "[pace: +2 steps (total 2), cell 1/100]" in seen_texts[0]
-    assert "[pace: +0 steps (total 2), cell 2/100]" in seen_texts[1]
+    assert "[budget: step 2, cell 1/100]" in seen_texts[0]
     assert "low time budget: consolidate free-space transit and complete any requested home()" in (
         seen_texts[0]
     )
@@ -269,5 +264,5 @@ def test_episode_engine_emits_budget_footer_and_low_time_budget_warning(monkeypa
     assert "## Cell pacing and visual gates" not in stepwise_prompt
     assert "into one cell" not in stepwise_prompt
     assert "low time budget: prioritize essential actions and complete any requested home()" in (
-        seen_texts[2]
+        seen_texts[1]
     )

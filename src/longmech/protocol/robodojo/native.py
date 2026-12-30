@@ -369,7 +369,6 @@ class NativeBackend(Backend):
         start = {arm: tools._joints(self._env.get_obs()["state"], arm) for arm in tools.ARMS}
         self._start_joints = start
         self._tools = {
-            "preview_move": self._run_preview_move,
             "move_pose": self._run_move_pose,
             "grip": self._run_grip,
             "home": self._run_home,
@@ -594,9 +593,6 @@ class NativeBackend(Backend):
             if _moved(self._support_witnesses[key]):
                 self._support_witnesses.pop(key, None)
         self._witness_history = [item for item in self._witness_history if not _moved(item)]
-
-    def _run_preview_move(self, **kwargs: Any) -> dict[str, Any]:
-        return tools.preview_move(self._primitives, self._start_joints, **kwargs)
 
     def _run_move_pose(self, **kwargs: Any) -> dict[str, Any]:
         from ...runtime.guards import HANGING_ENGAGE_TOL_M, INSERTION_RETENTION_TOL_M

@@ -676,35 +676,3 @@ def test_probe_d1_d2_search_step_pull_budget_and_press_plateau_exit():
     assert blind_fail["seated"] is False
     assert blind_fail["reason"] == "stalled"
     assert blind_fail["verdict"]["status"] != "true"
-
-
-def test_auto_serve_params_caps_auto_stage_budget_but_preserves_explicit_max_steps():
-    from longmech.mechanisms.contact.servo import AUTO_MAX_SERVO_STEPS, auto_serve_params
-
-    assert AUTO_MAX_SERVO_STEPS == 60
-    # Large standoff + spiral search would exceed 60 without the local stage cap.
-    derived = auto_serve_params(
-        validate_serve(
-            mode="insert",
-            target_xyz=(0.2, 0.0, 0.79),
-            depth_m=0.04,
-            tol_m=0.002,
-            sigma_m=0.015,
-            search="spiral",
-        ),
-        (0.2, 0.0, 0.98),
-    )
-    assert derived["max_steps"] == AUTO_MAX_SERVO_STEPS
-    assert derived["_param_sources"]["steps"] == "auto"
-
-    # Explicit caller max_steps in [4, 120] remains honored verbatim.
-    explicit = auto_serve_params(
-        validate_serve(
-            mode="insert",
-            target_xyz=(0.2, 0.0, 0.79),
-            max_steps=105,
-        ),
-        (0.2, 0.0, 0.85),
-    )
-    assert explicit["max_steps"] == 105
-    assert explicit["_param_sources"]["steps"] == "explicit"

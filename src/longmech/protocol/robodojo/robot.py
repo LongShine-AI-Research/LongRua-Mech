@@ -150,35 +150,6 @@ class Move:
 
 
 @dataclass(frozen=True)
-class MovePreview:
-    """Outcome of ``preview_move``: zero-step kinematic dry-run for a candidate pose.
-
-    arm: ``"left"`` or ``"right"``.
-    target_xyz: requested grasp-point position [x, y, z], metres.
-    reachable: True when IK and table-clearance checks succeed for the requested path.
-    path: planned trajectory mode (``"line"`` or ``"joint"``), or None if unreachable.
-    steps_est: estimated native waypoint actions before settling (0 when unreachable).
-    target_angles: resolved requested pitch/yaw/roll, including inherited angles.
-    target_jaw_heading_deg: projected top-down finger heading of target_angles, or None.
-    ik_error: why the pose or path was rejected, or None.
-    note: set when the exact pose was out of reach and a nearby pose within 2 cm and
-        8 degrees was substituted.
-    alternatives: nearby reachable pitch or height adjustments when out of reach.
-    """
-
-    arm: str
-    target_xyz: tuple[float, float, float]
-    reachable: bool
-    path: str | None
-    steps_est: int
-    target_angles: dict[str, float] | None = None
-    target_jaw_heading_deg: float | None = None
-    ik_error: str | None = None
-    note: str | None = None
-    alternatives: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
 class Gripper:
     """Outcome of ``set_gripper``.
 
@@ -558,7 +529,6 @@ class RoboDojoRobot:
         State,
         ArmState,
         Move,
-        MovePreview,
         Gripper,
         Home,
         ObjectSight,
@@ -575,7 +545,6 @@ class RoboDojoRobot:
         "segment",
         "back_project",
         "locate",
-        "preview_move",
         "move_to",
         "set_gripper",
         "home",
@@ -834,59 +803,6 @@ class RoboDojoRobot:
         }
         return self._stateful("look_from", kwargs, build=lambda p: p)
 
-    def preview_move(
-        self,
-        xyz: Sequence[float],
-        arm: str = "right",
-        pitch: float | None = None,
-        yaw: float | None = None,
-        roll: float | None = None,
-        path: str = "auto",
-    ) -> MovePreview:
-        """Read-only kinematic dry-run for ``move_to`` at zero native actions.
-
-        Checks IK reachability, table clearance, planned trajectory mode, and
-        estimated waypoint action count without moving the arm or consuming
-        episode steps. Use when checking an uncertain pose or comparing
-        ``path="line"`` vs ``path="joint"`` action cost; skip for routine moves.
-
-        Args:
-            xyz: candidate grasp-point position [x, y, z], metres.
-            arm: ``"left"`` or ``"right"``.
-            pitch / yaw / roll: optional orientation in degrees (None inherits current).
-            path: ``"auto"`` (default), ``"line"`` or ``"joint"``.
-        Returns:
-            MovePreview with ``reachable``, ``path``, ``steps_est``, ``target_angles``,
-            ``target_jaw_heading_deg``, ``ik_error``, ``note``, and ``alternatives``.
-        Raises:
-            ValueError: a malformed argument.
-        """
-        arm = _arm(arm)
-        target = _floats(xyz, 3, "xyz")
-        if path not in ("auto", "line", "joint"):
-            raise ValueError(f"path must be 'auto', 'line' or 'joint', got {path!r}")
-        kwargs: dict[str, Any] = {"xyz": list(target), "arm": arm, "path": path}
-        for name, value in (("pitch", pitch), ("yaw", yaw), ("roll", roll)):
-            angle = _angle(value, name)
-            if angle is not None:
-                kwargs[name] = angle
-        p = self._readonly("preview_move", kwargs)
-        target_angles = (
-            {k: float(v) for k, v in p["target_angles"].items()} if p.get("target_angles") else None
-        )
-        return MovePreview(
-            arm=str(p.get("arm", arm)),
-            target_xyz=_tuple3(p.get("target_xyz") if p.get("target_xyz") is not None else target),
-            reachable=bool(p.get("reachable")),
-            path=str(p["path"]) if p.get("path") else None,
-            steps_est=int(p.get("steps_est", 0)),
-            target_angles=target_angles,
-            target_jaw_heading_deg=_target_jaw_heading(target_angles or {}),
-            ik_error=str(p["ik_error"]) if p.get("ik_error") else None,
-            note=str(p["note"]) if p.get("note") else None,
-            alternatives=tuple(str(item) for item in (p.get("alternatives") or ())),
-        )
-
     def move_to(
         self,
         xyz: Sequence[float],
@@ -928,12 +844,9 @@ class RoboDojoRobot:
                 pointing direction may be taken when it needs less joint
                 travel (``note`` says so; yaw / roll then read 180 off);
                 holding something, the pose is taken exactly as asked.
-            path: ``"auto"`` (default: straight line with joint fallback),
-                ``"line"`` (straight line only; use for close approach, descent,
-                grasp, low carry, and lift near objects), or ``"joint"``
-                (table-clearance-checked joint-space swing, typically 2-3x
-                fewer native actions; recommended for clear high-altitude
-                free-space transit and withdrawal well above obstacles).
+            path: ``"auto"`` (default), ``"line"`` (straight line or nothing)
+                or ``"joint"`` (swing the joints: fewer actions, but the grasp
+                point does not follow a line: not near objects).
             position_tolerance_m: optional grasp-point accuracy, 0.0001..0.01
                 metres. The host repeats the final joint target for at most
                 eight settling actions until the measured TCP is this close
@@ -1400,9 +1313,8 @@ class RoboDojoRobot:
                 ``"lift"`` (grasp), ``"settle"`` (place) or ``"none"``.
             max_steps: native-action budget for this call, 4-120 (default ``None``
                 derives approach + probe + contact + verification steps from
-                measured standoff and parameters, capped at 60 automatic
-                local-stage actions). When it runs out the call returns
-                ``truncated=True`` instead of raising.
+                measured standoff and parameters). When it runs out the call
+                returns ``truncated=True`` instead of raising.
             turn_deg: target rotation in degrees for ``mode="turn"`` only
                 (0-180; other modes ignore it).
             verdict_schema: schema alias/name for verdict evaluation (default
